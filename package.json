@@ -10,7 +10,7 @@
     "build": "pnpm --filter @duel/client build",
     "typecheck": "tsc --noEmit && tsc -p packages/server/tsconfig.json --noEmit",
     "test": "vitest run",
-    "deploy": "pnpm build && pnpm --filter @duel/server deploy"
+    "deploy": "pnpm build && pnpm --filter @duel/server run deploy"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
