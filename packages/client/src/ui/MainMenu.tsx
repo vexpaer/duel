@@ -1,0 +1,463 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import type { BotDifficulty } from '@duel/net';
+import {
+  PRESETS,
+  PRESET_CS2_DUEL_1V1,
+  PRESET_CS2_SANDBOX,
+  getPresetById,
+} from '@duel/presets';
+import {
+  Crosshair,
+  Film,
+  Globe,
+  Laptop,
+  Play,
+  Plus,
+  RefreshCw,
+  Settings,
+  Sparkles,
+  Swords,
+  Users,
+  Wrench,
+} from 'lucide-react';
+import { gameClient } from '../engine/GameClient';
+import { useAppStore } from '../store/appStore';
+
+const BOT_OPTIONS: Array<{ value: BotDifficulty; label: string }> = [
+  { value: 'static', label: 'Static' },
+  { value: 'strafe', label: 'Strafe' },
+  { value: 'duel_easy', label: 'Easy' },
+  { value: 'duel_normal', label: 'Normal' },
+  { value: 'duel_hard', label: 'Hard' },
+];
+
+export const MainMenu: React.FC = () => {
+  const app = useAppStore();
+  const [selectedPresetId, setSelectedPresetId] = useState(PRESET_CS2_DUEL_1V1.id);
+  const [botDifficulty, setBotDifficulty] = useState<BotDifficulty>('duel_normal');
+  const [onlineRoomName, setOnlineRoomName] = useState('CS2 1v1 Duel Arena');
+  const [isPublicRoom, setIsPublicRoom] = useState(true);
+  const [joinCode, setJoinCode] = useState('');
+  const [loadingRooms, setLoadingRooms] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  const fetchPublicRooms = useCallback(async () => {
+    setLoadingRooms(true);
+    try {
+      const res = await fetch('/api/rooms');
+      if (!res.ok) {
+        setLoadingRooms(false);
+        return;
+      }
+      const data = (await res.json()) as {
+        rooms?: Array<{
+          code: string;
+          name: string;
+          presetId: string;
+          mapId: string;
+          players: number;
+          maxPlayers: number;
+          phase: string;
+        }>;
+      };
+      if (Array.isArray(data.rooms)) {
+        app.setPublicRooms(data.rooms);
+      }
+    } catch {
+      // Quietly ignore when running client-only Vite dev server without Worker backend
+    } finally {
+      setLoadingRooms(false);
+    }
+  }, [app]);
+
+  useEffect(() => {
+    void fetchPublicRooms();
+
+    const params = new URLSearchParams(window.location.search);
+    const roomParam = params.get('room');
+    const replayParam = params.get('replay');
+
+    if (roomParam) {
+      const code = roomParam.trim().toUpperCase();
+      setJoinCode(code);
+      setBusyAction(`Joining ${code}...`);
+      gameClient
+        .joinRemoteRoom(code)
+        .catch(() => {
+          app.showToast(`Could not join room ${code}. Is the server deployed/running?`);
+        })
+        .finally(() => setBusyAction(null));
+    } else if (replayParam) {
+      const code = replayParam.trim().toUpperCase();
+      app.setScreen('replay');
+      void gameClient.openRemoteReplayCode(code);
+    }
+    // Run once on mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const selectedPreset = getPresetById(selectedPresetId);
+
+  const handleQuickDuel = async () => {
+    setBusyAction('Starting CS2 1v1 Duel...');
+    try {
+      await gameClient.startLocalRoom(PRESET_CS2_DUEL_1V1, botDifficulty, true);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSandboxRange = async () => {
+    setBusyAction('Loading CS2 Sandbox Range...');
+    try {
+      await gameClient.startLocalRoom(PRESET_CS2_SANDBOX, 'strafe', true);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleOpenLocalLobby = async () => {
+    setBusyAction('Creating local configurable room...');
+    try {
+      await gameClient.startLocalRoom(selectedPreset, botDifficulty, false);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCreateOnlineRoom = async () => {
+    setBusyAction('Deploying Edge Room on Cloudflare...');
+    try {
+      await gameClient.createAndJoinRemoteRoom({
+        name: onlineRoomName.trim() || 'DUEL Custom Room',
+        presetId: selectedPreset.id,
+        ruleset: selectedPreset,
+        isPublic: isPublicRoom,
+      });
+    } catch (err) {
+      app.showToast(
+        err instanceof Error
+          ? `Online server unavailable (${err.message}). Use Local Duel or run pnpm dev:server.`
+          : 'Online server unavailable. Use Local Duel or run pnpm dev:server.',
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleJoinCode = async (codeRaw: string) => {
+    const code = codeRaw.trim().toUpperCase();
+    if (!code) {
+      app.showToast('Enter a room code first.');
+      return;
+    }
+    setBusyAction(`Connecting to ${code}...`);
+    try {
+      await gameClient.joinRemoteRoom(code);
+    } catch {
+      app.showToast(`Room ${code} unreachable (local server not running or expired).`);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-20 bg-gradient-to-br from-zinc-950/95 via-zinc-950/90 to-zinc-900/90 backdrop-blur-sm overflow-y-auto">
+      <div className="max-w-6xl mx-auto px-6 py-8 space-y-8">
+        {/* Top Hero Header */}
+        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800/90 pb-6">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center text-amber-400">
+                <Crosshair className="w-6 h-6" />
+              </div>
+              <div>
+                <h1 className="text-3xl font-black tracking-tight text-zinc-50 flex items-center gap-2.5">
+                  DUEL
+                  <span className="text-[11px] font-semibold uppercase tracking-widest px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    Open FPS Platform
+                  </span>
+                </h1>
+                <p className="text-xs text-zinc-400">
+                  1v1 to 5v5 Browser Duel Arena • Atomic CS2 Mechanics • 4-Module Engine Rulesets • Overwatch-Style Replay • Cloudflare DO
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <button
+              onClick={() => app.setScreen('replay')}
+              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-semibold text-sky-300"
+            >
+              <Film className="w-4 h-4" />
+              Replay Theater ({app.replays.length})
+            </button>
+            <button
+              onClick={() => app.setSettingsOpen(true)}
+              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-semibold text-zinc-200"
+            >
+              <Settings className="w-4 h-4" />
+              Sensitivity & Video
+            </button>
+          </div>
+        </header>
+
+        {busyAction && (
+          <div className="px-4 py-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs font-medium">
+            {busyAction}
+          </div>
+        )}
+
+        {/* Primary Play Modes */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {/* Left Column: Instant Play & Local Room */}
+          <div className="lg:col-span-7 space-y-5">
+            {/* Hero Quick Duel Card */}
+            <div className="bg-zinc-900/90 border border-zinc-800 rounded-2xl p-6 space-y-5 shadow-2xl">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                    <Swords className="w-3.5 h-3.5" /> CS2 Atomic Duel MVP
+                  </div>
+                  <h2 className="text-xl font-bold text-zinc-50 mt-0.5">
+                    Play Offline Loopback or Configure Custom Room
+                  </h2>
+                </div>
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-zinc-400">Bot AI:</span>
+                  <select
+                    value={botDifficulty}
+                    onChange={(e) => setBotDifficulty(e.target.value as BotDifficulty)}
+                    className="bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100"
+                  >
+                    {BOT_OPTIONS.map((b) => (
+                      <option key={b.value} value={b.value}>
+                        {b.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  disabled={!!busyAction}
+                  onClick={() => void handleQuickDuel()}
+                  className="group text-left p-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 transition shadow-lg shadow-amber-500/15"
+                >
+                  <div className="flex items-center justify-between font-black text-sm">
+                    <span>Quick CS2 1v1 Duel</span>
+                    <Play className="w-4 h-4 fill-current" />
+                  </div>
+                  <p className="text-[11px] text-zinc-900/80 mt-1 font-medium">
+                    Instant first-to-13 duel on aim_redline_duel • Counter-strafe, AK/AWP/Deagle, 4 Grenades, Round Economy.
+                  </p>
+                </button>
+
+                <button
+                  disabled={!!busyAction}
+                  onClick={() => void handleSandboxRange()}
+                  className="text-left p-4 rounded-xl bg-zinc-950 hover:bg-zinc-800/80 border border-zinc-700 text-zinc-100 transition"
+                >
+                  <div className="flex items-center justify-between font-bold text-sm text-sky-300">
+                    <span>CS2 Sandbox & Wallbang Lab</span>
+                    <Sparkles className="w-4 h-4" />
+                  </div>
+                  <p className="text-[11px] text-zinc-400 mt-1">
+                    $16,000 economy on duel_warehouse • Destructible glass/crates, infinite warm-up duel drills.
+                  </p>
+                </button>
+              </div>
+            </div>
+
+            {/* Preset Selector + Open Configurable Room Lobby */}
+            <div className="bg-zinc-900/90 border border-zinc-800 rounded-2xl p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-zinc-100 flex items-center gap-2">
+                    <Wrench className="w-4 h-4 text-amber-400" />
+                    Choose Engine Preset & Enter 4-Module Room
+                  </h3>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    Every physics, recoil, spread, economy, destruction, and map knob is live-editable inside the lobby.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {PRESETS.map((preset) => {
+                  const active = preset.id === selectedPresetId;
+                  const isAtomic = preset.global.match.presetBase === 'cs2';
+                  return (
+                    <button
+                      key={preset.id}
+                      onClick={() => setSelectedPresetId(preset.id)}
+                      className={`text-left p-3 rounded-xl border transition ${
+                        active
+                          ? 'bg-zinc-800 border-amber-500/60 shadow-inner'
+                          : 'bg-zinc-950/70 border-zinc-800 hover:border-zinc-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-zinc-100">
+                          {preset.name}
+                        </span>
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded uppercase font-semibold ${
+                            isAtomic
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'bg-sky-500/15 text-sky-300'
+                          }`}
+                        >
+                          {isAtomic ? 'Atomic' : 'Preview'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-zinc-400 mt-1 line-clamp-2">
+                        {preset.global.match.teamFormat.toUpperCase()} • {preset.map.selection.mapId} •{' '}
+                        {preset.global.rules.tickRate}Hz • {preset.movement.ground.accelModel}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 pt-2">
+                <button
+                  disabled={!!busyAction}
+                  onClick={() => void handleOpenLocalLobby()}
+                  className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-bold text-zinc-100"
+                >
+                  <Laptop className="w-4 h-4 text-sky-400" />
+                  Create Local Room (4-Module Lobby)
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Right Column: Cloudflare Online Multiplayer */}
+          <div className="lg:col-span-5 space-y-5">
+            {/* Create Online Room */}
+            <div className="bg-zinc-900/90 border border-zinc-800 rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-zinc-100 flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-emerald-400" />
+                  Cloudflare Edge Room (Multiplayer)
+                </h3>
+                <span className="text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-zinc-400 font-mono">
+                  WebSocket + DO
+                </span>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-[11px] text-zinc-400 mb-1">
+                    Room Name
+                  </label>
+                  <input
+                    type="text"
+                    value={onlineRoomName}
+                    onChange={(e) => setOnlineRoomName(e.target.value)}
+                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-emerald-500/50"
+                  />
+                </div>
+
+                <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isPublicRoom}
+                    onChange={(e) => setIsPublicRoom(e.target.checked)}
+                    className="rounded border-zinc-700 bg-zinc-950"
+                  />
+                  List room in Public Directory
+                </label>
+
+                <button
+                  disabled={!!busyAction}
+                  onClick={() => void handleCreateOnlineRoom()}
+                  className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-bold"
+                >
+                  <Plus className="w-4 h-4" />
+                  Create Online Room ({selectedPreset.name})
+                </button>
+              </div>
+
+              {/* Join Code */}
+              <div className="pt-3 border-t border-zinc-800 space-y-2">
+                <label className="block text-[11px] text-zinc-400">
+                  Join Invite Code
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={joinCode}
+                    onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                    placeholder="e.g. DUEL42"
+                    className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs font-mono uppercase text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-sky-500/50"
+                  />
+                  <button
+                    disabled={!!busyAction}
+                    onClick={() => void handleJoinCode(joinCode)}
+                    className="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-zinc-950 text-xs font-bold"
+                  >
+                    Join
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Public Rooms Directory */}
+            <div className="bg-zinc-900/90 border border-zinc-800 rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-zinc-300">
+                  <Users className="w-4 h-4 text-sky-400" />
+                  Public Rooms
+                </div>
+                <button
+                  onClick={() => void fetchPublicRooms()}
+                  className="flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-200"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${loadingRooms ? 'animate-spin' : ''}`}
+                  />
+                  Refresh
+                </button>
+              </div>
+
+              {app.publicRooms.length === 0 ? (
+                <div className="text-xs text-zinc-500 bg-zinc-950/70 border border-dashed border-zinc-800 rounded-xl p-4 text-center">
+                  No public online rooms active right now. Start a Quick Local Duel or deploy with{' '}
+                  <code className="text-zinc-300">pnpm deploy</code>.
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-56 overflow-y-auto">
+                  {app.publicRooms.map((rm) => (
+                    <div
+                      key={rm.code}
+                      className="flex items-center justify-between p-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-zinc-100 truncate">
+                          {rm.name}
+                        </div>
+                        <div className="text-[11px] text-zinc-500 font-mono">
+                          {rm.code} • {rm.mapId} • {rm.players}/{rm.maxPlayers} • {rm.phase}
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => void handleJoinCode(rm.code)}
+                        className="px-3 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 font-semibold shrink-0"
+                      >
+                        Join
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,20 @@
+{
+  "name": "duel",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Lightweight open-source browser FPS duel platform with modular rulesets, CS2 atomic replication, Overwatch-style replay, and one-click Cloudflare deployment",
+  "license": "MIT",
+  "scripts": {
+    "dev": "pnpm --filter @duel/client dev",
+    "dev:server": "pnpm --filter @duel/server dev",
+    "build": "pnpm --filter @duel/client build",
+    "typecheck": "tsc --noEmit && tsc -p packages/server/tsconfig.json --noEmit",
+    "test": "vitest run",
+    "deploy": "pnpm build && pnpm --filter @duel/server deploy"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

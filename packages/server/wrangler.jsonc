@@ -1,0 +1,33 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "duel-fps",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-01-01",
+  "assets": {
+    "directory": "../client/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "ROOM_DIRECTORY",
+        "class_name": "RoomDirectoryDO"
+      },
+      {
+        "name": "GAME_ROOM",
+        "class_name": "GameRoomDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["RoomDirectoryDO", "GameRoomDO"]
+    }
+  ]
+  // Optional R2 bucket for long-term replay archival & high-res VisualPack CDN:
+  // "r2_buckets": [
+  //   { "binding": "REPLAY_BUCKET", "bucket_name": "duel-replays" }
+  // ]
+}

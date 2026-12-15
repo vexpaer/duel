@@ -1,0 +1,26 @@
+{
+  "name": "@duel/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@duel/core": "workspace:*",
+    "@duel/world": "workspace:*",
+    "@duel/weapons": "workspace:*",
+    "@duel/abilities": "workspace:*",
+    "@duel/replay": "workspace:*",
+    "@duel/net": "workspace:*",
+    "@duel/presets": "workspace:*"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261214.1",
+    "typescript": "^5.9.3",
+    "wrangler": "^4.173.1"
+  }
+}
