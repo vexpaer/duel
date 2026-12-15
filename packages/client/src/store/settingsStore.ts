@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 
+export type Language = 'zh-CN' | 'en-US';
 export type SensGame = 'cs2' | 'valorant' | 'overwatch' | 'titanfall2' | 'the_finals';
 
 export interface CrosshairConfig {
@@ -32,6 +33,8 @@ export interface KeybindsConfig {
 }
 
 export interface ClientSettings {
+  language: Language;
+  languageSelected: boolean;
   playerName: string;
   sensGame: SensGame;
   sensValue: number;
@@ -76,6 +79,8 @@ export function cm360ToSens(game: SensGame, cm360: number, dpi: number): number 
 }
 
 export const DEFAULT_SETTINGS: ClientSettings = {
+  language: 'zh-CN',
+  languageSelected: false,
   playerName: 'DUEL_Player',
   sensGame: 'cs2',
   sensValue: 1.25,
@@ -196,8 +201,15 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
     });
   },
   resetDefaults: () => {
-    saveSettings(DEFAULT_SETTINGS);
-    set(DEFAULT_SETTINGS);
+    set((state) => {
+      const next: ClientSettings = {
+        ...DEFAULT_SETTINGS,
+        language: state.language,
+        languageSelected: true,
+      };
+      saveSettings(next);
+      return next;
+    });
   },
   exportShareCode: () => {
     const s = get();

@@ -16,19 +16,21 @@ import {
   Users,
 } from 'lucide-react';
 import { gameClient } from '../engine/GameClient';
+import { getBotDiffLabel, getMapLabel, getPresetLabel, LanguageToggle, useI18n } from '../i18n';
 import { useAppStore } from '../store/appStore';
 import { RoomConfigPanel } from './RoomConfigPanel';
 
-const BOT_DIFFICULTIES: Array<{ value: BotDifficulty; label: string }> = [
-  { value: 'static', label: 'Static Target' },
-  { value: 'strafe', label: 'Strafe Practice' },
-  { value: 'duel_easy', label: 'Duel Easy' },
-  { value: 'duel_normal', label: 'Duel Normal' },
-  { value: 'duel_hard', label: 'Duel Hard' },
+const BOT_DIFFICULTIES: BotDifficulty[] = [
+  'static',
+  'strafe',
+  'duel_easy',
+  'duel_normal',
+  'duel_hard',
 ];
 
 export const RoomLobby: React.FC = () => {
   const app = useAppStore();
+  const { lang, t } = useI18n();
   const room = app.roomState;
   const [chatInput, setChatInput] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
@@ -41,7 +43,7 @@ export const RoomLobby: React.FC = () => {
   if (!room) {
     return (
       <div className="fixed inset-0 z-20 flex items-center justify-center bg-zinc-950/90">
-        <div className="text-sm text-zinc-400">Connecting to room...</div>
+        <div className="text-sm text-zinc-400">{t('正在连接房间...', 'Connecting to room...')}</div>
       </div>
     );
   }
@@ -63,12 +65,12 @@ export const RoomLobby: React.FC = () => {
       setCopiedCode(true);
       app.showToast(
         app.isLocalRoom
-          ? `Copied local room code: ${room.roomCode}`
-          : `Copied invite link: ${invite}`,
+          ? t(`已复制本地房间号：${room.roomCode}`, `Copied local room code: ${room.roomCode}`)
+          : t(`已复制邀请链接：${invite}`, `Copied invite link: ${invite}`),
       );
       setTimeout(() => setCopiedCode(false), 1800);
     } catch {
-      app.showToast(`Room code: ${room.roomCode}`);
+      app.showToast(t(`房间码：${room.roomCode}`, `Room code: ${room.roomCode}`));
     }
   };
 
@@ -100,11 +102,11 @@ export const RoomLobby: React.FC = () => {
           {p.isBot && <Bot className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
           <span className="font-medium truncate text-zinc-100">
             {p.name}
-            {isMe ? ' (You)' : ''}
+            {isMe ? t(' (你)', ' (You)') : ''}
           </span>
           {isRoomHost && (
             <span className="px-1.5 py-0.5 text-[10px] font-semibold uppercase rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
-              Host
+              {t('房主', 'Host')}
             </span>
           )}
         </div>
@@ -119,14 +121,14 @@ export const RoomLobby: React.FC = () => {
                 : 'bg-zinc-800 text-zinc-400'
             }`}
           >
-            {p.ready || p.isBot ? 'Ready' : 'Wait'}
+            {p.ready || p.isBot ? t('已就绪', 'Ready') : t('等待中', 'Wait')}
           </span>
           {isHost && p.isBot && (
             <button
               onClick={() =>
                 gameClient.sendControl({ action: 'remove_bot', playerId: p.id })
               }
-              title="Remove bot"
+              title={t('移除人机', 'Remove bot')}
               className="p-1 rounded hover:bg-red-500/20 text-zinc-400 hover:text-red-300"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -149,7 +151,7 @@ export const RoomLobby: React.FC = () => {
             }}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200"
           >
-            <LogOut className="w-3.5 h-3.5" /> Leave
+            <LogOut className="w-3.5 h-3.5" /> {t('离开房间', 'Leave')}
           </button>
           <div>
             <div className="flex items-center gap-2">
@@ -161,20 +163,26 @@ export const RoomLobby: React.FC = () => {
                     : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                 }`}
               >
-                {app.isLocalRoom ? 'Local Loopback' : 'Cloudflare Edge Room'}
+                {app.isLocalRoom ? t('本地回环', 'Local Loopback') : t('Cloudflare 边缘房', 'Cloudflare Edge Room')}
               </span>
             </div>
             <div className="text-[11px] text-zinc-400 flex items-center gap-2 mt-0.5">
-              <span>Preset: {activePreset.name || room.ruleset.name}</span>
+              <span>
+                {t('预设', 'Preset')}: {getPresetLabel(lang, room.ruleset.id, activePreset.name || room.ruleset.name)}
+              </span>
               <span>•</span>
-              <span>Map: {activeMap.name || room.ruleset.map.selection.mapId}</span>
+              <span>
+                {t('地图', 'Map')}: {getMapLabel(lang, room.ruleset.map.selection.mapId, activeMap.name)}
+              </span>
               <span>•</span>
               <span>{room.ruleset.global.rules.tickRate}Hz</span>
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <LanguageToggle />
+
           <button
             onClick={copyInvite}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-mono text-amber-300"
@@ -184,14 +192,14 @@ export const RoomLobby: React.FC = () => {
             ) : (
               <Copy className="w-3.5 h-3.5" />
             )}
-            Code: {room.roomCode}
+            {t(`房间码: ${room.roomCode}`, `Code: ${room.roomCode}`)}
           </button>
 
           <button
             onClick={() => app.setSettingsOpen(true)}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200"
           >
-            <Settings className="w-3.5 h-3.5" /> Settings
+            <Settings className="w-3.5 h-3.5" /> {t('设置', 'Settings')}
           </button>
 
           {!app.isLocalRoom && (
@@ -208,7 +216,7 @@ export const RoomLobby: React.FC = () => {
                   : 'bg-zinc-800 text-zinc-200 border-zinc-700 hover:bg-zinc-700'
               }`}
             >
-              {localPlayer?.ready ? 'Ready ✓' : 'Set Ready'}
+              {localPlayer?.ready ? t('已准备 ✓', 'Ready ✓') : t('点击准备', 'Set Ready')}
             </button>
           )}
 
@@ -218,7 +226,7 @@ export const RoomLobby: React.FC = () => {
             className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed text-zinc-950 font-bold text-xs shadow-lg shadow-amber-500/20"
           >
             <Play className="w-3.5 h-3.5 fill-current" />
-            {isHost ? 'Start Match' : 'Waiting Host'}
+            {isHost ? t('开始对局', 'Start Match') : t('等待房主', 'Waiting Host')}
           </button>
         </div>
       </header>
@@ -232,13 +240,13 @@ export const RoomLobby: React.FC = () => {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-zinc-300">
                 <Users className="w-4 h-4 text-amber-400" />
-                Players ({room.roster.length}/{room.ruleset.global.match.maxPlayers})
+                {t('房间玩家', 'Players')} ({room.roster.length}/{room.ruleset.global.match.maxPlayers})
               </div>
               <button
                 onClick={() => handleSwitchTeam('SPECTATOR')}
                 className="text-[11px] px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
               >
-                Spectate ({spectators.length})
+                {t(`观战 (${spectators.length})`, `Spectate (${spectators.length})`)}
               </button>
             </div>
 
@@ -247,19 +255,19 @@ export const RoomLobby: React.FC = () => {
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold uppercase text-amber-400">
-                    Attackers (T)
+                    {t('进攻方 (T)', 'Attackers (T)')}
                   </span>
                   <button
                     onClick={() => handleSwitchTeam('T')}
                     className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30"
                   >
-                    Join T
+                    {t('加入 T', 'Join T')}
                   </button>
                 </div>
                 <div className="space-y-1.5">
                   {teamT.length === 0 ? (
                     <div className="text-[11px] text-zinc-600 px-2 py-2 border border-dashed border-zinc-800 rounded-lg text-center">
-                      Empty
+                      {t('空位', 'Empty')}
                     </div>
                   ) : (
                     teamT.map(renderRosterRow)
@@ -271,19 +279,19 @@ export const RoomLobby: React.FC = () => {
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold uppercase text-sky-400">
-                    Defenders (CT)
+                    {t('防守方 (CT)', 'Defenders (CT)')}
                   </span>
                   <button
                     onClick={() => handleSwitchTeam('CT')}
                     className="text-[10px] px-2 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30"
                   >
-                    Join CT
+                    {t('加入 CT', 'Join CT')}
                   </button>
                 </div>
                 <div className="space-y-1.5">
                   {teamCT.length === 0 ? (
                     <div className="text-[11px] text-zinc-600 px-2 py-2 border border-dashed border-zinc-800 rounded-lg text-center">
-                      Empty
+                      {t('空位', 'Empty')}
                     </div>
                   ) : (
                     teamCT.map(renderRosterRow)
@@ -295,7 +303,7 @@ export const RoomLobby: React.FC = () => {
             {spectators.length > 0 && (
               <div className="pt-2 border-t border-zinc-800/80 space-y-1">
                 <div className="text-[10px] font-semibold uppercase text-zinc-500">
-                  Spectators
+                  {t('观战席', 'Spectators')}
                 </div>
                 <div className="space-y-1">{spectators.map(renderRosterRow)}</div>
               </div>
@@ -307,10 +315,10 @@ export const RoomLobby: React.FC = () => {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-zinc-300">
                 <Bot className="w-4 h-4 text-sky-400" />
-                Practice Bots ({bots.length})
+                {t(`练习人机 (${bots.length})`, `Practice Bots (${bots.length})`)}
               </div>
               <span className="text-[11px] text-zinc-500 flex items-center gap-1">
-                <Shield className="w-3 h-3" /> {isHost ? 'Host Control' : 'Host Only'}
+                <Shield className="w-3 h-3" /> {isHost ? t('房主控制', 'Host Control') : t('仅房主可调', 'Host Only')}
               </span>
             </div>
 
@@ -327,8 +335,8 @@ export const RoomLobby: React.FC = () => {
                 className="flex-1 min-w-[140px] bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 disabled:opacity-50"
               >
                 {BOT_DIFFICULTIES.map((d) => (
-                  <option key={d.value} value={d.value}>
-                    {d.label}
+                  <option key={d} value={d}>
+                    {getBotDiffLabel(lang, d)}
                   </option>
                 ))}
               </select>
@@ -344,7 +352,7 @@ export const RoomLobby: React.FC = () => {
                 }
                 className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/30 text-sky-300 text-xs font-medium disabled:opacity-40"
               >
-                <Plus className="w-3.5 h-3.5" /> Add Bot
+                <Plus className="w-3.5 h-3.5" /> {t('添加人机', 'Add Bot')}
               </button>
 
               {bots.length > 0 && (
@@ -353,7 +361,7 @@ export const RoomLobby: React.FC = () => {
                   onClick={() => gameClient.sendControl({ action: 'remove_bot' })}
                   className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs disabled:opacity-40"
                 >
-                  <Trash2 className="w-3.5 h-3.5" /> Pop Bot
+                  <Trash2 className="w-3.5 h-3.5" /> {t('移除人机', 'Pop Bot')}
                 </button>
               )}
             </div>
@@ -362,12 +370,15 @@ export const RoomLobby: React.FC = () => {
           {/* Room Chat */}
           <div className="flex-1 min-h-[160px] bg-zinc-900/90 border border-zinc-800 rounded-2xl p-4 flex flex-col">
             <div className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-2">
-              Room Log & Chat
+              {t('房间日志与聊天', 'Room Log & Chat')}
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto space-y-1.5 pr-1 text-xs">
               {room.chat.length === 0 ? (
                 <div className="text-zinc-600 italic">
-                  Configure the 4 room modules on the right, then press Start Match.
+                  {t(
+                    '在右侧配置好四大核心模块参数，然后点击「开始对局」。',
+                    'Configure the 4 room modules on the right, then press Start Match.',
+                  )}
                 </div>
               ) : (
                 room.chat.map((msg, idx) => (
@@ -383,7 +394,7 @@ export const RoomLobby: React.FC = () => {
                 type="text"
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
-                placeholder="Type chat message..."
+                placeholder={t('输入聊天消息...', 'Type chat message...')}
                 className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-amber-500/50"
               />
               <button

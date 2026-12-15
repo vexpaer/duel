@@ -30,6 +30,7 @@ import {
   type WorldSnapshotPacket,
 } from '@duel/net';
 import { getMapById } from '@duel/presets';
+import { tr as i18n } from '../i18n';
 import { useAppStore } from '../store/appStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { AudioEngine } from './AudioEngine';
@@ -396,7 +397,7 @@ export class GameClient {
     const code = Math.random().toString(36).slice(2, 8).toUpperCase();
     const file = this.localSim.finalizeReplay(code);
     if (!file || file.frames.length === 0) {
-      useAppStore.getState().showToast('No recorded frames yet.');
+      useAppStore.getState().showToast(i18n('当前尚无录制帧。', 'No recorded frames yet.'));
       return null;
     }
     const binary = await encodeReplayBinary(file);
@@ -410,7 +411,7 @@ export class GameClient {
       file,
       binary,
     });
-    useAppStore.getState().showToast(`Replay saved (${code})`);
+    useAppStore.getState().showToast(i18n(`回放已保存（短码：${code}）`, `Replay saved (${code})`));
     if (openAfter) {
       this.openReplay(file);
     }
@@ -512,7 +513,9 @@ export class GameClient {
       } else if (msg.type === MSG.SNAPSHOT_DELTA) {
         this.onSnapshotReceived(msg.snapshot);
       } else if (msg.type === MSG.REPLAY_AVAILABLE) {
-        app.showToast(`Match replay ready: ${msg.replayCode}`);
+        app.showToast(
+          i18n(`对局回放已就绪（短码：${msg.replayCode}）`, `Match replay ready: ${msg.replayCode}`),
+        );
         app.addReplay({
           id: msg.matchId,
           replayCode: msg.replayCode,
@@ -780,7 +783,9 @@ export class GameClient {
       if (num >= 1 && num <= 9) {
         if (e.ctrlKey || e.metaKey) {
           this.replayCam.saveBookmark(num);
-          useAppStore.getState().showToast(`Saved camera bookmark #${num}`);
+          useAppStore
+            .getState()
+            .showToast(i18n(`已保存机位书签 #${num}`, `Saved camera bookmark #${num}`));
           this.notifyReplayUi();
         } else if (this.replayCam.mode === 'freecam' && this.replayCam.bookmarks.has(num)) {
           this.replayCam.loadBookmark(num);

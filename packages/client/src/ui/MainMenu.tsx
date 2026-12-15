@@ -21,21 +21,27 @@ import {
   Wrench,
 } from 'lucide-react';
 import { gameClient } from '../engine/GameClient';
+import {
+  getAccelModelLabel,
+  getBotDiffLabel,
+  getMapLabel,
+  getModeLabel,
+  getPresetLabel,
+  LanguageToggle,
+  useI18n,
+} from '../i18n';
 import { useAppStore } from '../store/appStore';
 
-const BOT_OPTIONS: Array<{ value: BotDifficulty; label: string }> = [
-  { value: 'static', label: 'Static' },
-  { value: 'strafe', label: 'Strafe' },
-  { value: 'duel_easy', label: 'Easy' },
-  { value: 'duel_normal', label: 'Normal' },
-  { value: 'duel_hard', label: 'Hard' },
-];
+const BOT_VALUES: BotDifficulty[] = ['static', 'strafe', 'duel_easy', 'duel_normal', 'duel_hard'];
 
 export const MainMenu: React.FC = () => {
   const app = useAppStore();
+  const { lang, isZh, t } = useI18n();
   const [selectedPresetId, setSelectedPresetId] = useState(PRESET_CS2_DUEL_1V1.id);
   const [botDifficulty, setBotDifficulty] = useState<BotDifficulty>('duel_normal');
-  const [onlineRoomName, setOnlineRoomName] = useState('CS2 1v1 Duel Arena');
+  const [onlineRoomName, setOnlineRoomName] = useState(() =>
+    isZh ? 'CS2 1v1 单挑房' : 'CS2 1v1 Duel Arena',
+  );
   const [isPublicRoom, setIsPublicRoom] = useState(true);
   const [joinCode, setJoinCode] = useState('');
   const [loadingRooms, setLoadingRooms] = useState(false);
@@ -80,11 +86,16 @@ export const MainMenu: React.FC = () => {
     if (roomParam) {
       const code = roomParam.trim().toUpperCase();
       setJoinCode(code);
-      setBusyAction(`Joining ${code}...`);
+      setBusyAction(t(`正在加入房间 ${code}...`, `Joining ${code}...`));
       gameClient
         .joinRemoteRoom(code)
         .catch(() => {
-          app.showToast(`Could not join room ${code}. Is the server deployed/running?`);
+          app.showToast(
+            t(
+              `无法加入房间 ${code}，请确认后端或 Cloudflare Worker 已启动。`,
+              `Could not join room ${code}. Is the server deployed/running?`,
+            ),
+          );
         })
         .finally(() => setBusyAction(null));
     } else if (replayParam) {
@@ -99,7 +110,7 @@ export const MainMenu: React.FC = () => {
   const selectedPreset = getPresetById(selectedPresetId);
 
   const handleQuickDuel = async () => {
-    setBusyAction('Starting CS2 1v1 Duel...');
+    setBusyAction(t('正在启动 CS2 1v1 单挑...', 'Starting CS2 1v1 Duel...'));
     try {
       await gameClient.startLocalRoom(PRESET_CS2_DUEL_1V1, botDifficulty, true);
     } finally {
@@ -108,7 +119,7 @@ export const MainMenu: React.FC = () => {
   };
 
   const handleSandboxRange = async () => {
-    setBusyAction('Loading CS2 Sandbox Range...');
+    setBusyAction(t('正在加载 CS2 靶场与穿墙实验室...', 'Loading CS2 Sandbox Range...'));
     try {
       await gameClient.startLocalRoom(PRESET_CS2_SANDBOX, 'strafe', true);
     } finally {
@@ -117,7 +128,7 @@ export const MainMenu: React.FC = () => {
   };
 
   const handleOpenLocalLobby = async () => {
-    setBusyAction('Creating local configurable room...');
+    setBusyAction(t('正在创建本地可调参房间...', 'Creating local configurable room...'));
     try {
       await gameClient.startLocalRoom(selectedPreset, botDifficulty, false);
     } finally {
@@ -126,10 +137,10 @@ export const MainMenu: React.FC = () => {
   };
 
   const handleCreateOnlineRoom = async () => {
-    setBusyAction('Deploying Edge Room on Cloudflare...');
+    setBusyAction(t('正在 Cloudflare 边缘节点创建房间...', 'Deploying Edge Room on Cloudflare...'));
     try {
       await gameClient.createAndJoinRemoteRoom({
-        name: onlineRoomName.trim() || 'DUEL Custom Room',
+        name: onlineRoomName.trim() || t('DUEL 自定义单挑房', 'DUEL Custom Room'),
         presetId: selectedPreset.id,
         ruleset: selectedPreset,
         isPublic: isPublicRoom,
@@ -137,8 +148,14 @@ export const MainMenu: React.FC = () => {
     } catch (err) {
       app.showToast(
         err instanceof Error
-          ? `Online server unavailable (${err.message}). Use Local Duel or run pnpm dev:server.`
-          : 'Online server unavailable. Use Local Duel or run pnpm dev:server.',
+          ? t(
+              `联机服务器暂不可用（${err.message}），请使用本地单挑或运行 pnpm dev:server。`,
+              `Online server unavailable (${err.message}). Use Local Duel or run pnpm dev:server.`,
+            )
+          : t(
+              '联机服务器暂不可用，请使用本地单挑或运行 pnpm dev:server。',
+              'Online server unavailable. Use Local Duel or run pnpm dev:server.',
+            ),
       );
     } finally {
       setBusyAction(null);
@@ -148,14 +165,19 @@ export const MainMenu: React.FC = () => {
   const handleJoinCode = async (codeRaw: string) => {
     const code = codeRaw.trim().toUpperCase();
     if (!code) {
-      app.showToast('Enter a room code first.');
+      app.showToast(t('请先输入房间号。', 'Enter a room code first.'));
       return;
     }
-    setBusyAction(`Connecting to ${code}...`);
+    setBusyAction(t(`正在连接房间 ${code}...`, `Connecting to ${code}...`));
     try {
       await gameClient.joinRemoteRoom(code);
     } catch {
-      app.showToast(`Room ${code} unreachable (local server not running or expired).`);
+      app.showToast(
+        t(
+          `房间 ${code} 无法连接（本地服务未运行或已过期）。`,
+          `Room ${code} unreachable (local server not running or expired).`,
+        ),
+      );
     } finally {
       setBusyAction(null);
     }
@@ -175,30 +197,34 @@ export const MainMenu: React.FC = () => {
                 <h1 className="text-3xl font-black tracking-tight text-zinc-50 flex items-center gap-2.5">
                   DUEL
                   <span className="text-[11px] font-semibold uppercase tracking-widest px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                    Open FPS Platform
+                    {t('开源网页 FPS 竞技平台', 'Open FPS Platform')}
                   </span>
                 </h1>
                 <p className="text-xs text-zinc-400">
-                  1v1 to 5v5 Browser Duel Arena • Atomic CS2 Mechanics • 4-Module Engine Rulesets • Overwatch-Style Replay • Cloudflare DO
+                  {t(
+                    '1v1 至 5v5 在线单挑 · 原子级 CS2 复刻 · 四大模块引擎调参 · 守望同款回放 · Cloudflare DO 边缘联机',
+                    '1v1 to 5v5 Browser Duel Arena • Atomic CS2 Mechanics • 4-Module Engine Rulesets • Overwatch-Style Replay • Cloudflare DO',
+                  )}
                 </p>
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <LanguageToggle />
             <button
               onClick={() => app.setScreen('replay')}
               className="flex items-center gap-2 px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-semibold text-sky-300"
             >
               <Film className="w-4 h-4" />
-              Replay Theater ({app.replays.length})
+              {t(`回放影院 (${app.replays.length})`, `Replay Theater (${app.replays.length})`)}
             </button>
             <button
               onClick={() => app.setSettingsOpen(true)}
               className="flex items-center gap-2 px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-semibold text-zinc-200"
             >
               <Settings className="w-4 h-4" />
-              Sensitivity & Video
+              {t('灵敏度 / 准星 / 设置', 'Sensitivity & Video')}
             </button>
           </div>
         </header>
@@ -218,22 +244,22 @@ export const MainMenu: React.FC = () => {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="text-[11px] font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
-                    <Swords className="w-3.5 h-3.5" /> CS2 Atomic Duel MVP
+                    <Swords className="w-3.5 h-3.5" /> {t('CS2 原子级单挑 MVP', 'CS2 Atomic Duel MVP')}
                   </div>
                   <h2 className="text-xl font-bold text-zinc-50 mt-0.5">
-                    Play Offline Loopback or Configure Custom Room
+                    {t('单机回环秒开 或 创建自定义房间', 'Play Offline Loopback or Configure Custom Room')}
                   </h2>
                 </div>
                 <div className="flex items-center gap-2 text-xs">
-                  <span className="text-zinc-400">Bot AI:</span>
+                  <span className="text-zinc-400">{t('人机难度：', 'Bot AI:')}</span>
                   <select
                     value={botDifficulty}
                     onChange={(e) => setBotDifficulty(e.target.value as BotDifficulty)}
                     className="bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100"
                   >
-                    {BOT_OPTIONS.map((b) => (
-                      <option key={b.value} value={b.value}>
-                        {b.label}
+                    {BOT_VALUES.map((b) => (
+                      <option key={b} value={b}>
+                        {getBotDiffLabel(lang, b)}
                       </option>
                     ))}
                   </select>
@@ -247,11 +273,14 @@ export const MainMenu: React.FC = () => {
                   className="group text-left p-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 transition shadow-lg shadow-amber-500/15"
                 >
                   <div className="flex items-center justify-between font-black text-sm">
-                    <span>Quick CS2 1v1 Duel</span>
+                    <span>{t('快速开始 CS2 1v1 单挑', 'Quick CS2 1v1 Duel')}</span>
                     <Play className="w-4 h-4 fill-current" />
                   </div>
                   <p className="text-[11px] text-zinc-900/80 mt-1 font-medium">
-                    Instant first-to-13 duel on aim_redline_duel • Counter-strafe, AK/AWP/Deagle, 4 Grenades, Round Economy.
+                    {t(
+                      '红线图 9 胜赛制 · 反向急停 · AK/AWP/沙鹰 · 闪烟雷火 · 完整经济买枪系统',
+                      'Instant first-to-9 duel on aim_redline_duel • Counter-strafe, AK/AWP/Deagle, 4 Grenades, Round Economy.',
+                    )}
                   </p>
                 </button>
 
@@ -261,11 +290,14 @@ export const MainMenu: React.FC = () => {
                   className="text-left p-4 rounded-xl bg-zinc-950 hover:bg-zinc-800/80 border border-zinc-700 text-zinc-100 transition"
                 >
                   <div className="flex items-center justify-between font-bold text-sm text-sky-300">
-                    <span>CS2 Sandbox & Wallbang Lab</span>
+                    <span>{t('CS2 靶场与穿墙实验室', 'CS2 Sandbox & Wallbang Lab')}</span>
                     <Sparkles className="w-4 h-4" />
                   </div>
                   <p className="text-[11px] text-zinc-400 mt-1">
-                    $16,000 economy on duel_warehouse • Destructible glass/crates, infinite warm-up duel drills.
+                    {t(
+                      '战术仓库无限 $16,000 经济 · L1 可破坏玻璃/木板 · 自由对枪拉扯练习',
+                      '$16,000 economy on duel_warehouse • Destructible glass/crates, infinite warm-up duel drills.',
+                    )}
                   </p>
                 </button>
               </div>
@@ -277,10 +309,13 @@ export const MainMenu: React.FC = () => {
                 <div>
                   <h3 className="text-sm font-bold text-zinc-100 flex items-center gap-2">
                     <Wrench className="w-4 h-4 text-amber-400" />
-                    Choose Engine Preset & Enter 4-Module Room
+                    {t('选择流派预设并进入四大模块房间', 'Choose Engine Preset & Enter 4-Module Room')}
                   </h3>
                   <p className="text-xs text-zinc-400 mt-0.5">
-                    Every physics, recoil, spread, economy, destruction, and map knob is live-editable inside the lobby.
+                    {t(
+                      '所有物理参数、后坐力/散布、经济武器与地图破坏规则均可在房间大厅实时热调。',
+                      'Every physics, recoil, spread, economy, destruction, and map knob is live-editable inside the lobby.',
+                    )}
                   </p>
                 </div>
               </div>
@@ -301,7 +336,7 @@ export const MainMenu: React.FC = () => {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-bold text-zinc-100">
-                          {preset.name}
+                          {getPresetLabel(lang, preset.id, preset.name)}
                         </span>
                         <span
                           className={`text-[10px] px-1.5 py-0.5 rounded uppercase font-semibold ${
@@ -310,12 +345,14 @@ export const MainMenu: React.FC = () => {
                               : 'bg-sky-500/15 text-sky-300'
                           }`}
                         >
-                          {isAtomic ? 'Atomic' : 'Preview'}
+                          {isAtomic ? t('完整复刻', 'Atomic') : t('物理预览', 'Preview')}
                         </span>
                       </div>
                       <p className="text-[11px] text-zinc-400 mt-1 line-clamp-2">
-                        {preset.global.match.teamFormat.toUpperCase()} • {preset.map.selection.mapId} •{' '}
-                        {preset.global.rules.tickRate}Hz • {preset.movement.ground.accelModel}
+                        {getModeLabel(lang, preset.global.match.mode)} •{' '}
+                        {getMapLabel(lang, preset.map.selection.mapId, preset.map.selection.mapId)} •{' '}
+                        {preset.global.rules.tickRate}Hz •{' '}
+                        {getAccelModelLabel(lang, preset.movement.ground.accelModel)}
                       </p>
                     </button>
                   );
@@ -329,7 +366,7 @@ export const MainMenu: React.FC = () => {
                   className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-bold text-zinc-100"
                 >
                   <Laptop className="w-4 h-4 text-sky-400" />
-                  Create Local Room (4-Module Lobby)
+                  {t('创建本地房间（进入四大模块配置）', 'Create Local Room (4-Module Lobby)')}
                 </button>
               </div>
             </div>
@@ -342,7 +379,7 @@ export const MainMenu: React.FC = () => {
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-zinc-100 flex items-center gap-2">
                   <Globe className="w-4 h-4 text-emerald-400" />
-                  Cloudflare Edge Room (Multiplayer)
+                  {t('Cloudflare 联机房间（多人对战）', 'Cloudflare Edge Room (Multiplayer)')}
                 </h3>
                 <span className="text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-zinc-400 font-mono">
                   WebSocket + DO
@@ -352,7 +389,7 @@ export const MainMenu: React.FC = () => {
               <div className="space-y-3">
                 <div>
                   <label className="block text-[11px] text-zinc-400 mb-1">
-                    Room Name
+                    {t('房间名称', 'Room Name')}
                   </label>
                   <input
                     type="text"
@@ -369,7 +406,7 @@ export const MainMenu: React.FC = () => {
                     onChange={(e) => setIsPublicRoom(e.target.checked)}
                     className="rounded border-zinc-700 bg-zinc-950"
                   />
-                  List room in Public Directory
+                  {t('公开显示在房间列表中', 'List room in Public Directory')}
                 </label>
 
                 <button
@@ -378,21 +415,24 @@ export const MainMenu: React.FC = () => {
                   className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-bold"
                 >
                   <Plus className="w-4 h-4" />
-                  Create Online Room ({selectedPreset.name})
+                  {t(
+                    `创建在线房间（${getPresetLabel(lang, selectedPreset.id, selectedPreset.name)}）`,
+                    `Create Online Room (${selectedPreset.name})`,
+                  )}
                 </button>
               </div>
 
               {/* Join Code */}
               <div className="pt-3 border-t border-zinc-800 space-y-2">
                 <label className="block text-[11px] text-zinc-400">
-                  Join Invite Code
+                  {t('通过邀请码加入房间', 'Join Invite Code')}
                 </label>
                 <div className="flex gap-2">
                   <input
                     type="text"
                     value={joinCode}
                     onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                    placeholder="e.g. DUEL42"
+                    placeholder={t('例如：DUEL42', 'e.g. DUEL42')}
                     className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs font-mono uppercase text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-sky-500/50"
                   />
                   <button
@@ -400,7 +440,7 @@ export const MainMenu: React.FC = () => {
                     onClick={() => void handleJoinCode(joinCode)}
                     className="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-zinc-950 text-xs font-bold"
                   >
-                    Join
+                    {t('加入', 'Join')}
                   </button>
                 </div>
               </div>
@@ -411,7 +451,7 @@ export const MainMenu: React.FC = () => {
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-zinc-300">
                   <Users className="w-4 h-4 text-sky-400" />
-                  Public Rooms
+                  {t('公开房间列表', 'Public Rooms')}
                 </div>
                 <button
                   onClick={() => void fetchPublicRooms()}
@@ -420,14 +460,22 @@ export const MainMenu: React.FC = () => {
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${loadingRooms ? 'animate-spin' : ''}`}
                   />
-                  Refresh
+                  {t('刷新', 'Refresh')}
                 </button>
               </div>
 
               {app.publicRooms.length === 0 ? (
                 <div className="text-xs text-zinc-500 bg-zinc-950/70 border border-dashed border-zinc-800 rounded-xl p-4 text-center">
-                  No public online rooms active right now. Start a Quick Local Duel or deploy with{' '}
-                  <code className="text-zinc-300">pnpm deploy</code>.
+                  {t(
+                    <>
+                      当前暂无活跃的公开联机房间，你可以直接点击左侧开始单机/人机单挑，或通过{' '}
+                      <code className="text-zinc-300">pnpm deploy</code> 一键部署到 Cloudflare。
+                    </>,
+                    <>
+                      No public online rooms active right now. Start a Quick Local Duel or deploy with{' '}
+                      <code className="text-zinc-300">pnpm deploy</code>.
+                    </>,
+                  )}
                 </div>
               ) : (
                 <div className="space-y-2 max-h-56 overflow-y-auto">
@@ -448,7 +496,7 @@ export const MainMenu: React.FC = () => {
                         onClick={() => void handleJoinCode(rm.code)}
                         className="px-3 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 font-semibold shrink-0"
                       >
-                        Join
+                        {t('加入', 'Join')}
                       </button>
                     </div>
                   ))}

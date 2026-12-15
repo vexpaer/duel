@@ -17,12 +17,14 @@ import {
   Upload,
 } from 'lucide-react';
 import { gameClient } from '../engine/GameClient';
+import { LanguageToggle, useI18n } from '../i18n';
 import { useAppStore } from '../store/appStore';
 
 const SPEEDS: ReplaySpeed[] = [0.1, 0.25, 0.5, 1, 1.5, 2, 4];
 
 export const ReplayTheater: React.FC = () => {
   const app = useAppStore();
+  const { t } = useI18n();
   const [, setTickRevision] = useState(0);
   const [codeInput, setCodeInput] = useState('');
   const [hudHidden, setHudHidden] = useState(false);
@@ -58,43 +60,48 @@ export const ReplayTheater: React.FC = () => {
     return (
       <div className="fixed inset-0 z-30 bg-zinc-950/95 flex items-center justify-center p-6">
         <div className="w-full max-w-3xl bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-5 shadow-2xl">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <Film className="w-5 h-5 text-sky-400" />
-              <h2 className="text-xl font-bold">Overwatch-Style Replay Theater</h2>
+              <h2 className="text-xl font-bold">
+                {t('守望先锋同款回放影院', 'Overwatch-Style Replay Theater')}
+              </h2>
             </div>
-            <button
-              onClick={() => {
-                gameClient.disconnect();
-                app.setScreen('menu');
-              }}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium"
-            >
-              <ArrowLeft className="w-4 h-4" /> Back
-            </button>
+            <div className="flex items-center gap-2">
+              <LanguageToggle />
+              <button
+                onClick={() => {
+                  gameClient.disconnect();
+                  app.setScreen('menu');
+                }}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium"
+              >
+                <ArrowLeft className="w-4 h-4" /> {t('返回', 'Back')}
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Load by Replay Code */}
             <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-4 space-y-2.5">
               <div className="text-xs font-semibold uppercase text-zinc-400">
-                Load by Replay Code
+                {t('通过回放短码加载', 'Load by Replay Code')}
               </div>
               <div className="flex gap-2">
                 <input
                   value={codeInput}
                   onChange={(e) => setCodeInput(e.target.value)}
-                  placeholder="Enter 6-char replay code"
+                  placeholder={t('输入 6 位回放短码', 'Enter 6-char replay code')}
                   className="flex-1 bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-sm uppercase font-mono"
                 />
                 <button
                   onClick={async () => {
                     const ok = await gameClient.openRemoteReplayCode(codeInput);
-                    if (!ok) app.showToast('Replay code not found');
+                    if (!ok) app.showToast(t('未找到该回放短码', 'Replay code not found'));
                   }}
                   className="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-zinc-950 font-bold text-xs"
                 >
-                  Load
+                  {t('加载', 'Load')}
                 </button>
               </div>
             </div>
@@ -102,8 +109,12 @@ export const ReplayTheater: React.FC = () => {
             {/* Import .duelreplay file */}
             <label className="bg-zinc-950 border border-dashed border-zinc-700 hover:border-sky-400 rounded-xl p-4 flex flex-col items-center justify-center cursor-pointer transition">
               <Upload className="w-5 h-5 text-sky-400 mb-1" />
-              <span className="text-xs font-semibold text-zinc-200">Import .duelreplay File</span>
-              <span className="text-[11px] text-zinc-500">Click to choose a local binary replay</span>
+              <span className="text-xs font-semibold text-zinc-200">
+                {t('导入 .duelreplay 本地文件', 'Import .duelreplay File')}
+              </span>
+              <span className="text-[11px] text-zinc-500">
+                {t('点击选择本地二进制录像文件', 'Click to choose a local binary replay')}
+              </span>
               <input
                 type="file"
                 accept=".duelreplay,application/octet-stream"
@@ -115,7 +126,7 @@ export const ReplayTheater: React.FC = () => {
                     const bytes = new Uint8Array(await file.arrayBuffer());
                     await gameClient.openReplayBytes(bytes);
                   } catch {
-                    app.showToast('Failed to decode .duelreplay file');
+                    app.showToast(t('解析 .duelreplay 文件失败', 'Failed to decode .duelreplay file'));
                   }
                 }}
               />
@@ -125,11 +136,14 @@ export const ReplayTheater: React.FC = () => {
           {/* Recent Local / Session Replays */}
           <div className="space-y-2">
             <div className="text-xs font-semibold uppercase text-zinc-400">
-              Recent Matches ({app.replays.length})
+              {t(`最近对局回放 (${app.replays.length})`, `Recent Matches (${app.replays.length})`)}
             </div>
             {app.replays.length === 0 ? (
               <div className="text-center py-8 bg-zinc-950/60 border border-zinc-800/80 rounded-xl text-xs text-zinc-500">
-                No recorded replays yet. Play a CS2 1v1 Duel or click &quot;Save &amp; Watch OW Replay&quot; in the pause menu!
+                {t(
+                  '暂无本地回放记录。进行一局 CS2 单挑，或在暂停菜单中点击「保存并观看守望同款回放」！',
+                  'No recorded replays yet. Play a CS2 1v1 Duel or click "Save & Watch OW Replay" in the pause menu!',
+                )}
               </div>
             ) : (
               <div className="space-y-2 max-h-64 overflow-y-auto">
@@ -155,7 +169,7 @@ export const ReplayTheater: React.FC = () => {
                       }}
                       className="px-3.5 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-zinc-950 font-bold text-xs"
                     >
-                      Watch
+                      {t('观看', 'Watch')}
                     </button>
                   </div>
                 ))}
@@ -189,7 +203,7 @@ export const ReplayTheater: React.FC = () => {
           onClick={() => setHudHidden(false)}
           className="px-3 py-1.5 rounded-full bg-black/60 text-zinc-300 text-xs flex items-center gap-1.5 border border-zinc-700"
         >
-          <Eye className="w-3.5 h-3.5" /> Show Replay UI (Alt+Z)
+          <Eye className="w-3.5 h-3.5" /> {t('显示回放界面 (Alt+Z)', 'Show Replay UI (Alt+Z)')}
         </button>
       </div>
     );
@@ -208,10 +222,10 @@ export const ReplayTheater: React.FC = () => {
             }}
             className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-medium"
           >
-            <ArrowLeft className="w-3.5 h-3.5" /> Exit
+            <ArrowLeft className="w-3.5 h-3.5" /> {t('退出', 'Exit')}
           </button>
           <div className="text-xs px-2 border-l border-zinc-800">
-            <span className="font-bold text-sky-400">REPLAY</span>{' '}
+            <span className="font-bold text-sky-400">{t('回放', 'REPLAY')}</span>{' '}
             <span className="text-zinc-300">{app.activeReplay.header.mapId}</span>
             {app.activeReplay.header.replayCode && (
               <span className="ml-2 font-mono text-amber-300">
@@ -223,10 +237,10 @@ export const ReplayTheater: React.FC = () => {
             <button
               onClick={() => {
                 navigator.clipboard?.writeText(app.activeReplay!.header.replayCode).catch(() => {});
-                app.showToast('Replay code copied!');
+                app.showToast(t('回放短码已复制！', 'Replay code copied!'));
               }}
               className="p-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
-              title="Copy Replay Code"
+              title={t('复制回放短码', 'Copy Replay Code')}
             >
               <Copy className="w-3.5 h-3.5" />
             </button>
@@ -243,7 +257,7 @@ export const ReplayTheater: React.FC = () => {
               URL.revokeObjectURL(url);
             }}
             className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs"
-            title="Export .duelreplay"
+            title={t('导出 .duelreplay 录像文件', 'Export .duelreplay')}
           >
             <Download className="w-3.5 h-3.5" /> .duelreplay
           </button>
@@ -282,7 +296,7 @@ export const ReplayTheater: React.FC = () => {
         {/* Overlay Toggles */}
         <div className="pointer-events-auto flex items-center gap-1.5 bg-zinc-950/85 border border-zinc-800 rounded-xl px-2.5 py-1.5">
           <OverlayToggle
-            label="X-Ray"
+            label={t('X-Ray 透视', 'X-Ray')}
             active={xray}
             onClick={() => {
               const v = !xray;
@@ -291,7 +305,7 @@ export const ReplayTheater: React.FC = () => {
             }}
           />
           <OverlayToggle
-            label="Tracers"
+            label={t('弹道轨迹', 'Tracers')}
             active={tracers}
             onClick={() => {
               const v = !tracers;
@@ -300,7 +314,7 @@ export const ReplayTheater: React.FC = () => {
             }}
           />
           <OverlayToggle
-            label="Hitboxes"
+            label={t('受击盒 Hitbox', 'Hitboxes')}
             active={hitboxDebug}
             onClick={() => {
               const v = !hitboxDebug;
@@ -311,7 +325,7 @@ export const ReplayTheater: React.FC = () => {
           <button
             onClick={() => setHudHidden(true)}
             className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs flex items-center gap-1"
-            title="Hide HUD (Alt+Z)"
+            title={t('隐藏回放 HUD (Alt+Z)', 'Hide HUD (Alt+Z)')}
           >
             <EyeOff className="w-3.5 h-3.5" />
           </button>
@@ -324,7 +338,10 @@ export const ReplayTheater: React.FC = () => {
           onClick={() => gameClient.input.requestLock()}
           className="pointer-events-auto self-center cursor-pointer bg-sky-500/90 hover:bg-sky-400 text-zinc-950 font-bold text-xs px-4 py-1.5 rounded-full shadow"
         >
-          Click Arena to Orbit / Fly Camera (WASD + Q/E) · Esc to Release
+          {t(
+            '点击画面旋转视角 / 自由飞镜 (WASD + Q/E 升降) · Esc 释放鼠标',
+            'Click Arena to Orbit / Fly Camera (WASD + Q/E) · Esc to Release',
+          )}
         </div>
       )}
 
@@ -332,7 +349,6 @@ export const ReplayTheater: React.FC = () => {
       <div className="pointer-events-auto bg-zinc-950/90 border border-zinc-800 rounded-2xl p-3.5 space-y-3 shadow-2xl">
         {/* Timeline Scrubber + Event Bookmarks */}
         <div className="relative pt-4">
-          {/* Bookmarks */}
           <div className="absolute top-0 inset-x-0 h-4">
             {app.activeReplay.bookmarks.map((bm, i) => {
               const pct = clamp01((bm.tick - startT) / spanT) * 100;
@@ -397,7 +413,7 @@ export const ReplayTheater: React.FC = () => {
                 gameClient.notifyReplayUi();
               }}
               className="p-1.5 rounded bg-zinc-800 hover:bg-zinc-700"
-              title="-1 Tick"
+              title={t('后退 1 Tick', '-1 Tick')}
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
@@ -409,7 +425,7 @@ export const ReplayTheater: React.FC = () => {
               className="px-4 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-zinc-950 font-bold flex items-center gap-1 text-xs"
             >
               {player.isPlaying() ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-              {player.isPlaying() ? 'Pause' : 'Play'}
+              {player.isPlaying() ? t('暂停', 'Pause') : t('播放', 'Play')}
             </button>
             <button
               onClick={() => {
@@ -417,7 +433,7 @@ export const ReplayTheater: React.FC = () => {
                 gameClient.notifyReplayUi();
               }}
               className="p-1.5 rounded bg-zinc-800 hover:bg-zinc-700"
-              title="+1 Tick"
+              title={t('前进 1 Tick', '+1 Tick')}
             >
               <ChevronRight className="w-4 h-4" />
             </button>
@@ -451,14 +467,14 @@ export const ReplayTheater: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <Camera className="w-4 h-4 text-zinc-400 mr-1" />
             {(
               [
-                ['1p', '1P POV'],
-                ['3p', '3P Orbit'],
-                ['freecam', 'Free Cam'],
-                ['overhead', 'Overhead'],
+                ['1p', t('第一人称 1P', '1P POV')],
+                ['3p', t('第三人称 3P', '3P Orbit')],
+                ['freecam', t('自由飞镜', 'Free Cam')],
+                ['overhead', t('上帝俯视', 'Overhead')],
               ] as const
             ).map(([m, label]) => (
               <button
@@ -475,7 +491,10 @@ export const ReplayTheater: React.FC = () => {
             ))}
             {camMode === 'freecam' && (
               <span className="text-[10px] text-zinc-400 ml-1">
-                Ctrl+1..9 Save Cam · 1..9 Recall ({gameClient.replayCam.bookmarks.size} saved)
+                {t(
+                  `Ctrl+1..9 存机位 · 1..9 瞬切（已存 ${gameClient.replayCam.bookmarks.size}）`,
+                  `Ctrl+1..9 Save Cam · 1..9 Recall (${gameClient.replayCam.bookmarks.size} saved)`,
+                )}
               </span>
             )}
           </div>

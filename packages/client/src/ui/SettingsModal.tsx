@@ -1,15 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Copy, RotateCcw, Upload, X } from 'lucide-react';
+import { Copy, Globe, RotateCcw, Upload, X } from 'lucide-react';
+import { gameClient } from '../engine/GameClient';
+import { useI18n } from '../i18n';
+import { useAppStore } from '../store/appStore';
 import {
   cm360ToSens,
   useSettingsStore,
   type SensGame,
 } from '../store/settingsStore';
-import { useAppStore } from '../store/appStore';
-import { gameClient } from '../engine/GameClient';
 
 export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const settings = useSettingsStore();
+  const { lang, setLang, t } = useI18n();
   const showToast = useAppStore((s) => s.showToast);
   const [tab, setTab] = useState<'mouse' | 'crosshair' | 'visuals' | 'audio' | 'binds'>('mouse');
   const [cfgCode, setCfgCode] = useState('');
@@ -59,18 +61,18 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
       <div className="w-full max-w-3xl bg-zinc-900 border border-zinc-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-zinc-800">
           <h2 className="text-base font-bold tracking-wide text-zinc-100">
-            Client Settings & Sensitivity Converter
+            {t('客户端设置与跨游戏灵敏度换算', 'Client Settings & Sensitivity Converter')}
           </h2>
           <div className="flex items-center gap-2">
             <button
               onClick={() => {
                 settings.resetDefaults();
                 gameClient.syncSettingsToRenderer();
-                showToast('Settings reset to defaults');
+                showToast(t('已恢复默认设置', 'Settings reset to defaults'));
               }}
               className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300"
             >
-              <RotateCcw className="w-3.5 h-3.5" /> Reset
+              <RotateCcw className="w-3.5 h-3.5" /> {t('重置', 'Reset')}
             </button>
             <button onClick={onClose} className="p-1 rounded hover:bg-zinc-800 text-zinc-400">
               <X className="w-5 h-5" />
@@ -78,14 +80,14 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
           </div>
         </div>
 
-        <div className="flex gap-1 px-4 pt-2 border-b border-zinc-800 bg-zinc-950/40">
+        <div className="flex flex-wrap gap-1 px-4 pt-2 border-b border-zinc-800 bg-zinc-950/40">
           {(
             [
-              ['mouse', 'Mouse & cm/360'],
-              ['crosshair', 'Crosshair'],
-              ['visuals', 'VisualPack & Video'],
-              ['audio', 'Audio'],
-              ['binds', 'Controls'],
+              ['mouse', t('鼠标与 cm/360°', 'Mouse & cm/360')],
+              ['crosshair', t('准星设置', 'Crosshair')],
+              ['visuals', t('视觉包与画质', 'VisualPack & Video')],
+              ['audio', t('音频音量', 'Audio')],
+              ['binds', t('按键说明', 'Controls')],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -105,9 +107,41 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
         <div className="p-5 overflow-y-auto space-y-5 text-sm flex-1">
           {tab === 'mouse' && (
             <div className="space-y-4">
+              {/* Language Switcher Row */}
+              <div className="flex items-center justify-between bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-2.5">
+                <div className="flex items-center gap-2 text-xs font-medium text-zinc-300">
+                  <Globe className="w-4 h-4 text-amber-400" />
+                  <span>{t('界面语言 (Language)', 'Interface Language')}</span>
+                </div>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setLang('zh-CN')}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold border ${
+                      lang === 'zh-CN'
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                        : 'bg-zinc-900 border-zinc-700 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    简体中文
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLang('en-US')}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold border ${
+                      lang === 'en-US'
+                        ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                        : 'bg-zinc-900 border-zinc-700 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    English
+                  </button>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <label className="flex flex-col gap-1">
-                  <span className="text-xs text-zinc-400">Player Nickname</span>
+                  <span className="text-xs text-zinc-400">{t('玩家昵称', 'Player Nickname')}</span>
                   <input
                     value={settings.playerName}
                     onChange={(e) => settings.updateSettings({ playerName: e.target.value })}
@@ -115,7 +149,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-xs text-zinc-400">Source Game</span>
+                  <span className="text-xs text-zinc-400">{t('参考游戏引擎', 'Source Game')}</span>
                   <select
                     value={settings.sensGame}
                     onChange={(e) =>
@@ -130,7 +164,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                   </select>
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-xs text-zinc-400">Mouse DPI</span>
+                  <span className="text-xs text-zinc-400">{t('鼠标 DPI', 'Mouse DPI')}</span>
                   <input
                     type="number"
                     value={settings.dpi}
@@ -151,7 +185,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <label className="flex flex-col gap-1">
-                  <span className="text-xs text-zinc-400">In-Game Sensitivity</span>
+                  <span className="text-xs text-zinc-400">{t('游戏内灵敏度', 'In-Game Sensitivity')}</span>
                   <input
                     type="number"
                     value={settings.sensValue}
@@ -165,7 +199,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-xs text-zinc-400">True cm / 360°</span>
+                  <span className="text-xs text-zinc-400">{t('真实 360° 厘米 (cm/360°)', 'True cm / 360°')}</span>
                   <input
                     type="number"
                     value={settings.cm360}
@@ -177,7 +211,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-xs text-zinc-400">Zoom Sensitivity Mult</span>
+                  <span className="text-xs text-zinc-400">{t('开镜灵敏度倍率', 'Zoom Sensitivity Mult')}</span>
                   <input
                     type="number"
                     value={settings.zoomSensScale}
@@ -194,7 +228,10 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
 
               <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-3">
                 <div className="text-xs text-zinc-400 mb-2">
-                  Live Cross-Game Equivalents @ {settings.dpi} DPI ({settings.cm360} cm/360)
+                  {t(
+                    `各 FPS 实时等效灵敏度 @ ${settings.dpi} DPI (${settings.cm360} cm/360°)`,
+                    `Live Cross-Game Equivalents @ ${settings.dpi} DPI (${settings.cm360} cm/360)`,
+                  )}
                 </div>
                 <div className="grid grid-cols-4 gap-2 text-xs">
                   {(['cs2', 'valorant', 'overwatch', 'the_finals'] as SensGame[]).map((g) => (
@@ -214,7 +251,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
               <div className="space-y-3">
                 <label className="flex items-center justify-between">
-                  <span className="text-xs text-zinc-400">Color</span>
+                  <span className="text-xs text-zinc-400">{t('准星颜色', 'Color')}</span>
                   <input
                     type="color"
                     value={settings.crosshair.color}
@@ -223,7 +260,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                   />
                 </label>
                 <SliderRow
-                  label="Size"
+                  label={t('准星长度', 'Size')}
                   value={settings.crosshair.size}
                   min={1}
                   max={16}
@@ -231,7 +268,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                   onChange={(v) => settings.updateCrosshair({ size: v })}
                 />
                 <SliderRow
-                  label="Gap"
+                  label={t('中心间隙', 'Gap')}
                   value={settings.crosshair.gap}
                   min={-5}
                   max={12}
@@ -239,7 +276,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                   onChange={(v) => settings.updateCrosshair({ gap: v })}
                 />
                 <SliderRow
-                  label="Thickness"
+                  label={t('线条粗细', 'Thickness')}
                   value={settings.crosshair.thickness}
                   min={1}
                   max={6}
@@ -248,22 +285,22 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                 />
                 <div className="grid grid-cols-2 gap-2 pt-1">
                   <CheckChip
-                    label="Outline"
+                    label={t('黑色描边', 'Outline')}
                     checked={settings.crosshair.outline}
                     onChange={(v) => settings.updateCrosshair({ outline: v })}
                   />
                   <CheckChip
-                    label="Center Dot"
+                    label={t('中心准点', 'Center Dot')}
                     checked={settings.crosshair.dot}
                     onChange={(v) => settings.updateCrosshair({ dot: v })}
                   />
                   <CheckChip
-                    label="Dynamic Spread"
+                    label={t('动态散布扩张', 'Dynamic Spread')}
                     checked={settings.crosshair.dynamicSpread}
                     onChange={(v) => settings.updateCrosshair({ dynamicSpread: v })}
                   />
                   <CheckChip
-                    label="CS2 Follow Recoil"
+                    label={t('CS2 准星跟随弹道', 'CS2 Follow Recoil')}
                     checked={settings.crosshair.followRecoil}
                     onChange={(v) => settings.updateCrosshair({ followRecoil: v })}
                   />
@@ -276,7 +313,9 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                   height={200}
                   className="rounded-lg border border-zinc-800"
                 />
-                <span className="text-[11px] text-zinc-500 mt-2">Live Crosshair Preview</span>
+                <span className="text-[11px] text-zinc-500 mt-2">
+                  {t('实时准星预览', 'Live Crosshair Preview')}
+                </span>
               </div>
             </div>
           )}
@@ -286,7 +325,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <label className="flex flex-col gap-1">
                   <span className="text-xs text-zinc-400">
-                    Local VisualPack Override (Hot-Switchable)
+                    {t('本地视觉风格覆盖（支持热切换）', 'Local VisualPack Override (Hot-Switchable)')}
                   </span>
                   <select
                     value={settings.visualPackOverride}
@@ -298,17 +337,19 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                     }}
                     className="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm"
                   >
-                    <option value="room_default">Follow Room Setting</option>
-                    <option value="whitebox_pro">Whitebox Pro (Max FPS)</option>
-                    <option value="tactical_pbr">Tactical PBR (Textured)</option>
+                    <option value="room_default">{t('跟随房间预设', 'Follow Room Setting')}</option>
+                    <option value="whitebox_pro">{t('竞技白膜 (极致帧率)', 'Whitebox Pro (Max FPS)')}</option>
+                    <option value="tactical_pbr">{t('战术写实 PBR (质感材质)', 'Tactical PBR (Textured)')}</option>
                   </select>
                 </label>
 
                 <label className="flex flex-col gap-1">
-                  <span className="text-xs text-zinc-400">Local FOV Override (null = Room)</span>
+                  <span className="text-xs text-zinc-400">
+                    {t('本地 FOV 覆盖（留空则跟随房间）', 'Local FOV Override (empty = Room)')}
+                  </span>
                   <input
                     type="number"
-                    placeholder="Room Default"
+                    placeholder={t('跟随房间默认', 'Room Default')}
                     value={settings.fovOverride ?? ''}
                     min={70}
                     max={125}
@@ -322,7 +363,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
               </div>
 
               <SliderRow
-                label="Render Resolution Scale"
+                label={t('渲染分辨率缩放', 'Render Resolution Scale')}
                 value={settings.resolutionScale}
                 min={0.5}
                 max={1.5}
@@ -335,7 +376,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
 
               <div className="grid grid-cols-2 gap-3">
                 <CheckChip
-                  label="Dynamic Shadows"
+                  label={t('动态实时阴影', 'Dynamic Shadows')}
                   checked={settings.shadows}
                   onChange={(v) => {
                     settings.updateSettings({ shadows: v });
@@ -343,7 +384,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                   }}
                 />
                 <CheckChip
-                  label="CS2 Speed & Counter-Strafe HUD"
+                  label={t('CS2 速度与急停状态 HUD', 'CS2 Speed & Counter-Strafe HUD')}
                   checked={settings.showMovementHud}
                   onChange={(v) => settings.updateSettings({ showMovementHud: v })}
                 />
@@ -354,7 +395,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
           {tab === 'audio' && (
             <div className="space-y-4">
               <SliderRow
-                label="Master Volume"
+                label={t('主音量', 'Master Volume')}
                 value={settings.masterVolume}
                 min={0}
                 max={1}
@@ -362,7 +403,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                 onChange={(v) => settings.updateSettings({ masterVolume: v })}
               />
               <SliderRow
-                label="Weapon & Explosion SFX"
+                label={t('枪声与爆炸音效', 'Weapon & Explosion SFX')}
                 value={settings.sfxVolume}
                 min={0}
                 max={1}
@@ -370,7 +411,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                 onChange={(v) => settings.updateSettings({ sfxVolume: v })}
               />
               <SliderRow
-                label="Footsteps"
+                label={t('脚步声音量', 'Footsteps')}
                 value={settings.footstepVolume}
                 min={0}
                 max={1}
@@ -384,24 +425,24 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <div className="bg-zinc-950 p-2.5 rounded border border-zinc-800 flex justify-between">
-                  <span className="text-zinc-400">Move</span>
+                  <span className="text-zinc-400">{t('前后左右移动 / 急停', 'Move')}</span>
                   <span className="font-mono text-zinc-200">W A S D</span>
                 </div>
                 <div className="bg-zinc-950 p-2.5 rounded border border-zinc-800 flex justify-between">
-                  <span className="text-zinc-400">Jump / Crouch / Walk</span>
+                  <span className="text-zinc-400">{t('跳跃 / 蹲伏 / 静步', 'Jump / Crouch / Walk')}</span>
                   <span className="font-mono text-zinc-200">Space / Ctrl / Shift</span>
                 </div>
                 <div className="bg-zinc-950 p-2.5 rounded border border-zinc-800 flex justify-between">
-                  <span className="text-zinc-400">Weapons & Grenades</span>
+                  <span className="text-zinc-400">{t('武器与投掷物切换', 'Weapons & Grenades')}</span>
                   <span className="font-mono text-zinc-200">1 / 2 / 3 / 4..7 / Q</span>
                 </div>
                 <div className="bg-zinc-950 p-2.5 rounded border border-zinc-800 flex justify-between">
-                  <span className="text-zinc-400">Buy / Reload / Score</span>
+                  <span className="text-zinc-400">{t('买枪 / 换弹 / 计分板', 'Buy / Reload / Score')}</span>
                   <span className="font-mono text-zinc-200">B / R / Tab</span>
                 </div>
               </div>
               <CheckChip
-                label="Mouse Wheel Down Jump (Bhop)"
+                label={t('鼠标滚轮向下绑定跳跃 (连跳 Bhop)', 'Mouse Wheel Down Jump (Bhop)')}
                 checked={settings.keybinds.jumpWheelDown}
                 onChange={(v) => settings.updateKeybinds({ jumpWheelDown: v })}
               />
@@ -415,16 +456,16 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
             onClick={() => {
               const code = settings.exportShareCode();
               navigator.clipboard?.writeText(code).catch(() => {});
-              showToast('Copied config share code!');
+              showToast(t('已复制个人配置分享码！', 'Copied config share code!'));
             }}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-xs"
           >
-            <Copy className="w-3.5 h-3.5" /> Copy Config Code
+            <Copy className="w-3.5 h-3.5" /> {t('复制配置码', 'Copy Config Code')}
           </button>
           <input
             value={cfgCode}
             onChange={(e) => setCfgCode(e.target.value)}
-            placeholder="Paste DUELCFG1:... config code"
+            placeholder={t('在此粘贴 DUELCFG1:... 配置代码', 'Paste DUELCFG1:... config code')}
             className="flex-1 bg-zinc-900 border border-zinc-700 rounded px-2.5 py-1.5 text-xs"
           />
           <button
@@ -432,14 +473,14 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
               if (settings.importShareCode(cfgCode)) {
                 setCfgCode('');
                 gameClient.syncSettingsToRenderer();
-                showToast('Imported config code!');
+                showToast(t('配置码导入成功！', 'Imported config code!'));
               } else {
-                showToast('Invalid config code');
+                showToast(t('配置码格式无效', 'Invalid config code'));
               }
             }}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-amber-500 text-zinc-950 font-semibold text-xs hover:bg-amber-400"
           >
-            <Upload className="w-3.5 h-3.5" /> Apply
+            <Upload className="w-3.5 h-3.5" /> {t('导入应用', 'Apply')}
           </button>
         </div>
       </div>

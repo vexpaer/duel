@@ -1,7 +1,9 @@
 import React, { useEffect, useRef } from 'react';
 import { gameClient } from './engine/GameClient';
 import { useAppStore } from './store/appStore';
+import { useSettingsStore } from './store/settingsStore';
 import { CombatHud } from './ui/CombatHud';
+import { LanguageGate } from './ui/LanguageGate';
 import { MainMenu } from './ui/MainMenu';
 import { ReplayTheater } from './ui/ReplayTheater';
 import { RoomLobby } from './ui/RoomLobby';
@@ -9,6 +11,8 @@ import { SettingsModal } from './ui/SettingsModal';
 
 export const App: React.FC = () => {
   const app = useAppStore();
+  const language = useSettingsStore((s) => s.language);
+  const languageSelected = useSettingsStore((s) => s.languageSelected);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -20,15 +24,29 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  useEffect(() => {
+    document.documentElement.lang = language;
+    document.title =
+      language === 'zh-CN'
+        ? 'DUEL — 多流派网页 FPS 竞技平台'
+        : 'DUEL — Multi-Archetype Web FPS Arena';
+  }, [language]);
+
   return (
     <div className="relative w-full h-full overflow-hidden bg-zinc-950 text-zinc-100 select-none">
       {/* Persistent Three.js WebGL Viewport */}
       <canvas ref={canvasRef} className="fixed inset-0 w-full h-full block" />
 
-      {app.screen === 'menu' && <MainMenu />}
-      {app.screen === 'lobby' && <RoomLobby />}
-      {app.screen === 'playing' && <CombatHud />}
-      {app.screen === 'replay' && <ReplayTheater />}
+      {!languageSelected ? (
+        <LanguageGate />
+      ) : (
+        <>
+          {app.screen === 'menu' && <MainMenu />}
+          {app.screen === 'lobby' && <RoomLobby />}
+          {app.screen === 'playing' && <CombatHud />}
+          {app.screen === 'replay' && <ReplayTheater />}
+        </>
+      )}
 
       {app.settingsOpen && (
         <SettingsModal onClose={() => app.setSettingsOpen(false)} />

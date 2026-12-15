@@ -9,6 +9,7 @@ import {
 import { weaponRegistry } from '@duel/weapons';
 import { getPresetById, MAPS, PRESETS } from '@duel/presets';
 import { Copy, Download, RotateCcw, Sliders, Upload } from 'lucide-react';
+import { getMapLabel, getModeLabel, getPresetLabel, useI18n } from '../i18n';
 import { useAppStore } from '../store/appStore';
 
 interface Props {
@@ -21,6 +22,7 @@ interface Props {
 type ModuleTab = 'global' | 'movement' | 'arsenal' | 'map';
 
 export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, compact }) => {
+  const { lang, t } = useI18n();
   const [tab, setTab] = useState<ModuleTab>('global');
   const [expertOpen, setExpertOpen] = useState(false);
   const [shareInput, setShareInput] = useState('');
@@ -52,8 +54,14 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
 
   const applyPreset = (presetId: string) => {
     if (!canEdit) return;
-    onChange(deepClone(getPresetById(presetId)));
-    showToast(`Applied preset: ${getPresetById(presetId).name}`);
+    const preset = getPresetById(presetId);
+    onChange(deepClone(preset));
+    showToast(
+      t(
+        `已应用预设：${getPresetLabel(lang, preset.id, preset.name)}`,
+        `Applied preset: ${preset.name}`,
+      ),
+    );
   };
 
   const isDiff = (path: string) => diffSet.has(path);
@@ -69,12 +77,12 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
         <div className="bg-zinc-900/80 border border-zinc-800 rounded-xl p-3">
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-              Tier 1 — Archetype Presets (1-Click)
+              {t('第一层 — 流派预设（一键套用）', 'Tier 1 — Archetype Presets (1-Click)')}
             </span>
             <div className="flex items-center gap-2">
               {diffPaths.length > 0 && (
                 <span className="px-2 py-0.5 text-xs rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                  {diffPaths.length} modified
+                  {t(`${diffPaths.length} 项已修改`, `${diffPaths.length} modified`)}
                 </span>
               )}
               {canEdit && (
@@ -82,15 +90,15 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   <button
                     onClick={() => onChange(deepClone(basePreset))}
                     className="flex items-center gap-1 px-2 py-1 text-xs rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
-                    title="Reset to Base Preset"
+                    title={t('重置为当前预设默认值', 'Reset to Base Preset')}
                   >
-                    <RotateCcw className="w-3 h-3" /> Reset
+                    <RotateCcw className="w-3 h-3" /> {t('重置', 'Reset')}
                   </button>
                   <button
                     onClick={() => setShowShareModal(!showShareModal)}
                     className="flex items-center gap-1 px-2 py-1 text-xs rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
                   >
-                    <Copy className="w-3 h-3" /> Share Code
+                    <Copy className="w-3 h-3" /> {t('分享规则码', 'Share Code')}
                   </button>
                 </>
               )}
@@ -100,6 +108,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
             {PRESETS.map((p) => {
               const active = ruleset.id === p.id;
+              const shortLabel = getPresetLabel(lang, p.id, p.name).split(' (')[0];
               return (
                 <button
                   key={p.id}
@@ -111,9 +120,9 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                       : 'bg-zinc-950/70 border-zinc-800 hover:border-zinc-600 text-zinc-300'
                   } ${!canEdit ? 'opacity-70 cursor-not-allowed' : ''}`}
                 >
-                  <div className="font-semibold text-xs truncate">{p.name.split(' (')[0]}</div>
+                  <div className="font-semibold text-xs truncate">{shortLabel}</div>
                   <div className="text-[10px] text-zinc-400 truncate mt-0.5">
-                    {p.global.match.presetBase.toUpperCase()} · {p.global.match.mode}
+                    {p.global.match.presetBase.toUpperCase()} · {getModeLabel(lang, p.global.match.mode)}
                   </div>
                 </button>
               );
@@ -126,16 +135,16 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                 onClick={() => {
                   const code = encodeRulesetShareCode(ruleset);
                   navigator.clipboard?.writeText(code).catch(() => {});
-                  showToast('Ruleset share code copied to clipboard!');
+                  showToast(t('规则配置分享码已复制到剪贴板！', 'Ruleset share code copied to clipboard!'));
                 }}
                 className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-amber-500 text-zinc-950 font-semibold text-xs hover:bg-amber-400"
               >
-                <Download className="w-3.5 h-3.5" /> Copy Share Code
+                <Download className="w-3.5 h-3.5" /> {t('复制分享码', 'Copy Share Code')}
               </button>
               <input
                 value={shareInput}
                 onChange={(e) => setShareInput(e.target.value)}
-                placeholder="Paste DUEL1:... share code or JSON here"
+                placeholder={t('在此粘贴 DUEL1:... 分享码或 JSON', 'Paste DUEL1:... share code or JSON here')}
                 className="flex-1 px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-700 text-xs text-zinc-200"
               />
               <button
@@ -144,14 +153,14 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                     const parsed = decodeRulesetShareCode(shareInput);
                     onChange(parsed);
                     setShareInput('');
-                    showToast('Imported ruleset successfully!');
+                    showToast(t('规则导入成功！', 'Imported ruleset successfully!'));
                   } catch {
-                    showToast('Invalid ruleset share code or JSON');
+                    showToast(t('无效的规则分享码或 JSON', 'Invalid ruleset share code or JSON'));
                   }
                 }}
                 className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-zinc-700 hover:bg-zinc-600 text-xs font-medium"
               >
-                <Upload className="w-3.5 h-3.5" /> Import
+                <Upload className="w-3.5 h-3.5" /> {t('导入', 'Import')}
               </button>
             </div>
           )}
@@ -160,14 +169,14 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
 
       {/* Tier 2: Four Module Tabs */}
       <div className="bg-zinc-900/80 border border-zinc-800 rounded-xl overflow-hidden">
-        <div className="flex items-center justify-between border-b border-zinc-800 px-2 pt-2">
-          <div className="flex gap-1">
+        <div className="flex flex-wrap items-center justify-between border-b border-zinc-800 px-2 pt-2 gap-1">
+          <div className="flex flex-wrap gap-1">
             {(
               [
-                ['global', '1. Global'],
-                ['movement', '2. Movement'],
-                ['arsenal', '3. Weapons & Abilities'],
-                ['map', '4. Map'],
+                ['global', t('1. 全局设置', '1. Global')],
+                ['movement', t('2. 移动物理', '2. Movement')],
+                ['arsenal', t('3. 武器与技能', '3. Weapons & Abilities')],
+                ['map', t('4. 地图与破坏', '4. Map')],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -191,7 +200,8 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                 : 'bg-zinc-800 border-zinc-700 text-zinc-300 hover:bg-zinc-700'
             }`}
           >
-            <Sliders className="w-3.5 h-3.5" /> {expertOpen ? 'Hide Expert' : 'Expert Params'}
+            <Sliders className="w-3.5 h-3.5" />{' '}
+            {expertOpen ? t('收起专家参数', 'Hide Expert') : t('专家高级参数', 'Expert Params')}
           </button>
         </div>
 
@@ -200,17 +210,17 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
             <>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <SelectField
-                  label="Match Mode"
+                  label={t('对战模式', 'Match Mode')}
                   diff={isDiff('global.match.mode')}
                   disabled={!canEdit}
                   value={ruleset.global.match.mode}
                   options={[
-                    ['duel_1v1', '1v1 Duel (Rounds)'],
-                    ['arena_1v1_ladder', 'Multi-Arena 1v1 Ladder'],
-                    ['round_elimination', 'Team Elimination'],
-                    ['tdm', 'Team Deathmatch'],
-                    ['ffa', 'Free For All'],
-                    ['sandbox', 'Practice Sandbox'],
+                    ['duel_1v1', t('1v1 回合单挑', '1v1 Duel (Rounds)')],
+                    ['arena_1v1_ladder', t('多场 1v1 车轮战', 'Multi-Arena 1v1 Ladder')],
+                    ['round_elimination', t('团队回合淘汰', 'Team Elimination')],
+                    ['tdm', t('团队死斗', 'Team Deathmatch')],
+                    ['ffa', t('个人混战', 'Free For All')],
+                    ['sandbox', t('自由练习靶场', 'Practice Sandbox')],
                   ]}
                   onChange={(v) =>
                     mutate((d) => {
@@ -219,14 +229,14 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <SelectField
-                  label="Economy Mode"
+                  label={t('经济配装系统', 'Economy Mode')}
                   diff={isDiff('global.rules.economyMode')}
                   disabled={!canEdit}
                   value={ruleset.global.rules.economyMode}
                   options={[
-                    ['free_loadout', 'Free Loadout (Instant)'],
-                    ['round_economy', 'CS2 Economy ($800 Start)'],
-                    ['arena_weapon_cycle', 'Arena Weapon Cycle'],
+                    ['free_loadout', t('免费自由配装（即时）', 'Free Loadout (Instant)')],
+                    ['round_economy', t('CS2 回合经济（$800 起始）', 'CS2 Economy ($800 Start)')],
+                    ['arena_weapon_cycle', t('竞技轮换武器', 'Arena Weapon Cycle')],
                   ]}
                   onChange={(v) =>
                     mutate((d) => {
@@ -235,14 +245,14 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <SelectField
-                  label="Visual Style Pack"
+                  label={t('画面视觉主题包', 'Visual Style Pack')}
                   diff={isDiff('global.visuals.visualPack')}
                   disabled={!canEdit}
                   value={ruleset.global.visuals.visualPack}
                   options={[
-                    ['whitebox_pro', 'Whitebox Pro (Competitive)'],
-                    ['tactical_pbr', 'Tactical PBR (Textured)'],
-                    ['scifi_clean', 'Sci-Fi Clean'],
+                    ['whitebox_pro', t('竞技白膜 (高帧清晰)', 'Whitebox Pro (Competitive)')],
+                    ['tactical_pbr', t('战术 PBR (质感材质)', 'Tactical PBR (Textured)')],
+                    ['scifi_clean', t('洁净科幻风', 'Sci-Fi Clean')],
                   ]}
                   onChange={(v) =>
                     mutate((d) => {
@@ -251,7 +261,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <NumberField
-                  label="Win Score / Rounds"
+                  label={t('获胜分数 / 回合数', 'Win Score / Rounds')}
                   diff={isDiff('global.match.winScore')}
                   disabled={!canEdit}
                   value={ruleset.global.match.winScore}
@@ -265,7 +275,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <NumberField
-                  label="Default FOV (°)"
+                  label={t('默认视场角 FOV (°)', 'Default FOV (°)')}
                   diff={isDiff('global.visuals.fovDefault')}
                   disabled={!canEdit}
                   value={ruleset.global.visuals.fovDefault}
@@ -279,7 +289,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <NumberField
-                  label="Max Health (HP)"
+                  label={t('最大生命值 (HP)', 'Max Health (HP)')}
                   diff={isDiff('global.vitality.maxHealth')}
                   disabled={!canEdit}
                   value={ruleset.global.vitality.maxHealth}
@@ -296,7 +306,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <ToggleField
-                  label="Kevlar Helmet"
+                  label={t('启用头盔', 'Kevlar Helmet')}
                   diff={isDiff('global.vitality.helmetEnabled')}
                   disabled={!canEdit}
                   checked={ruleset.global.vitality.helmetEnabled}
@@ -307,7 +317,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <ToggleField
-                  label="Auto Health Regen"
+                  label={t('脱战自动回血', 'Auto Health Regen')}
                   diff={isDiff('global.vitality.autoRegenEnabled')}
                   disabled={!canEdit}
                   checked={ruleset.global.vitality.autoRegenEnabled}
@@ -318,7 +328,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <ToggleField
-                  label="Hitmarkers"
+                  label={t('命中准星反馈', 'Hitmarkers')}
                   diff={isDiff('global.visuals.hitmarkerEnabled')}
                   disabled={!canEdit}
                   checked={ruleset.global.visuals.hitmarkerEnabled}
@@ -329,7 +339,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <ToggleField
-                  label="OW Replay Recording"
+                  label={t('守望同款全场录制', 'OW Replay Recording')}
                   diff={isDiff('global.rules.replayRecordingEnabled')}
                   disabled={!canEdit}
                   checked={ruleset.global.rules.replayRecordingEnabled}
@@ -344,15 +354,15 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
               {expertOpen && (
                 <div className="pt-3 border-t border-zinc-800 grid grid-cols-2 sm:grid-cols-3 gap-3">
                   <SelectField
-                    label="Armor System"
+                    label={t('护甲机制类型', 'Armor System')}
                     diff={isDiff('global.vitality.armorSystem')}
                     disabled={!canEdit}
                     value={ruleset.global.vitality.armorSystem}
                     options={[
-                      ['cs_kevlar', 'CS2 Kevlar (Armor Pen)'],
-                      ['val_shield', 'Valorant Shield (66% Absorb)'],
-                      ['ow_layered', 'OW Layered Armor'],
-                      ['none', 'None'],
+                      ['cs_kevlar', t('CS2 防弹衣（护甲穿透率）', 'CS2 Kevlar (Armor Pen)')],
+                      ['val_shield', t('瓦罗兰特护盾（66% 吸收）', 'Valorant Shield (66% Absorb)')],
+                      ['ow_layered', t('守望先锋分层黄甲', 'OW Layered Armor')],
+                      ['none', t('无护甲', 'None')],
                     ]}
                     onChange={(v) =>
                       mutate((d) => {
@@ -361,7 +371,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                     }
                   />
                   <NumberField
-                    label="Max Armor"
+                    label={t('护甲上限', 'Max Armor')}
                     diff={isDiff('global.vitality.maxArmor')}
                     disabled={!canEdit}
                     value={ruleset.global.vitality.maxArmor}
@@ -375,7 +385,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                     }
                   />
                   <NumberField
-                    label="Freeze Time (s)"
+                    label={t('开局冻结时间 (秒)', 'Freeze Time (s)')}
                     diff={isDiff('global.match.freezeTimeSec')}
                     disabled={!canEdit}
                     value={ruleset.global.match.freezeTimeSec}
@@ -389,7 +399,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                     }
                   />
                   <NumberField
-                    label="Round Time (s)"
+                    label={t('单回合时长 (秒)', 'Round Time (s)')}
                     diff={isDiff('global.match.roundTimeSec')}
                     disabled={!canEdit}
                     value={ruleset.global.match.roundTimeSec}
@@ -403,7 +413,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                     }
                   />
                   <NumberField
-                    label="Kill Heal (Vampirism)"
+                    label={t('击杀回血量 (吸血)', 'Kill Heal (Vampirism)')}
                     diff={isDiff('global.vitality.killHealAmount')}
                     disabled={!canEdit}
                     value={ruleset.global.vitality.killHealAmount}
@@ -417,7 +427,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                     }
                   />
                   <NumberField
-                    label="Lag Comp Window (ms)"
+                    label={t('延迟补偿最大窗口 (ms)', 'Lag Comp Window (ms)')}
                     diff={isDiff('global.rules.lagCompMaxMs')}
                     disabled={!canEdit}
                     value={ruleset.global.rules.lagCompMaxMs}
@@ -439,14 +449,14 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
             <>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <SelectField
-                  label="Ground Accel Model"
+                  label={t('地面加减速模型', 'Ground Accel Model')}
                   diff={isDiff('movement.ground.accelModel')}
                   disabled={!canEdit}
                   value={ruleset.movement.ground.accelModel}
                   options={[
-                    ['source_quake', 'Source PMove (CS2 / TF2)'],
-                    ['valorant_dual_brake', 'Valorant Dual Brake'],
-                    ['instant_arcade', 'Instant AD (Overwatch 2)'],
+                    ['source_quake', t('Source 起源 PMove (CS2 / TF2)', 'Source PMove (CS2 / TF2)')],
+                    ['valorant_dual_brake', t('无畏契约双段急停', 'Valorant Dual Brake')],
+                    ['instant_arcade', t('守望先锋即时 AD 变向', 'Instant AD (Overwatch 2)')],
                   ]}
                   onChange={(v) =>
                     mutate((d) => {
@@ -455,7 +465,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <NumberField
-                  label="Base Ground Speed (m/s)"
+                  label={t('基础地速 (m/s)', 'Base Ground Speed (m/s)')}
                   diff={isDiff('movement.ground.baseSpeed')}
                   disabled={!canEdit}
                   value={ruleset.movement.ground.baseSpeed}
@@ -469,7 +479,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <NumberField
-                  label="Gravity (m/s²)"
+                  label={t('重力加速度 (m/s²)', 'Gravity (m/s²)')}
                   diff={isDiff('movement.air.gravity')}
                   disabled={!canEdit}
                   value={ruleset.movement.air.gravity}
@@ -486,7 +496,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <ToggleField
-                  label="Tagging (Hit Slow)"
+                  label={t('受击减速 (Tagging)', 'Tagging (Hit Slow)')}
                   diff={isDiff('movement.interaction.taggingEnabled')}
                   disabled={!canEdit}
                   checked={ruleset.movement.interaction.taggingEnabled}
@@ -497,7 +507,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <ToggleField
-                  label="Auto Bhop"
+                  label={t('按住空格自动连跳', 'Auto Bhop')}
                   diff={isDiff('movement.bhop.autoBhop')}
                   disabled={!canEdit}
                   checked={ruleset.movement.bhop.autoBhop}
@@ -508,7 +518,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <ToggleField
-                  label="Slide"
+                  label={t('允许滑铲', 'Slide')}
                   diff={isDiff('movement.slide.enabled')}
                   disabled={!canEdit}
                   checked={ruleset.movement.slide.enabled}
@@ -519,7 +529,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <ToggleField
-                  label="Wallrun (TF2)"
+                  label={t('允许滑墙 (TF2)', 'Wallrun (TF2)')}
                   diff={isDiff('movement.wallrun.enabled')}
                   disabled={!canEdit}
                   checked={ruleset.movement.wallrun.enabled}
@@ -530,7 +540,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <ToggleField
-                  label="Slide-Hop Momentum"
+                  label={t('滑铲跳保留动量', 'Slide-Hop Momentum')}
                   diff={isDiff('movement.slide.slideHopEnabled')}
                   disabled={!canEdit}
                   checked={ruleset.movement.slide.slideHopEnabled}
@@ -541,7 +551,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <ToggleField
-                  label="Lurch / Tap-Strafe"
+                  label={t('空中 Lurch / Tap-Strafe', 'Lurch / Tap-Strafe')}
                   diff={isDiff('movement.air.lurchEnabled')}
                   disabled={!canEdit}
                   checked={ruleset.movement.air.lurchEnabled}
@@ -552,7 +562,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <ToggleField
-                  label="Air Crouch-Jump"
+                  label={t('空中蹲跳缩腿', 'Air Crouch-Jump')}
                   diff={isDiff('movement.crouch.airCrouchJumpEnabled')}
                   disabled={!canEdit}
                   checked={ruleset.movement.crouch.airCrouchJumpEnabled}
@@ -563,7 +573,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <ToggleField
-                  label="Sprint"
+                  label={t('启用战术冲刺', 'Sprint')}
                   diff={isDiff('movement.sprint.enabled')}
                   disabled={!canEdit}
                   checked={ruleset.movement.sprint.enabled}
@@ -578,7 +588,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
               {expertOpen && (
                 <div className="pt-3 border-t border-zinc-800 grid grid-cols-2 sm:grid-cols-3 gap-3">
                   <NumberField
-                    label="Ground Accel (sv_accelerate)"
+                    label={t('地面加速度 (sv_accelerate)', 'Ground Accel (sv_accelerate)')}
                     diff={isDiff('movement.ground.groundAccel')}
                     disabled={!canEdit}
                     value={ruleset.movement.ground.groundAccel}
@@ -592,7 +602,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                     }
                   />
                   <NumberField
-                    label="Ground Friction (sv_friction)"
+                    label={t('地面摩擦系数 (sv_friction)', 'Ground Friction (sv_friction)')}
                     diff={isDiff('movement.ground.groundFriction')}
                     disabled={!canEdit}
                     value={ruleset.movement.ground.groundFriction}
@@ -606,7 +616,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                     }
                   />
                   <NumberField
-                    label="Air Accel (sv_airaccelerate)"
+                    label={t('空中加速度 (sv_airaccelerate)', 'Air Accel (sv_airaccelerate)')}
                     diff={isDiff('movement.air.airAccel')}
                     disabled={!canEdit}
                     value={ruleset.movement.air.airAccel}
@@ -620,7 +630,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                     }
                   />
                   <NumberField
-                    label="Bhop Speed Cap Mult"
+                    label={t('连跳超速上限倍率', 'Bhop Speed Cap Mult')}
                     diff={isDiff('movement.bhop.speedCapMultiplier')}
                     disabled={!canEdit}
                     value={ruleset.movement.bhop.speedCapMultiplier}
@@ -634,7 +644,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                     }
                   />
                   <NumberField
-                    label="Extra Air Jumps (Double Jump)"
+                    label={t('额外空中跳跃次数 (二段跳)', 'Extra Air Jumps (Double Jump)')}
                     diff={isDiff('movement.air.extraAirJumps')}
                     disabled={!canEdit}
                     value={ruleset.movement.air.extraAirJumps}
@@ -648,7 +658,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                     }
                   />
                   <NumberField
-                    label="Tagging Strength"
+                    label={t('受击减速强度', 'Tagging Strength')}
                     diff={isDiff('movement.interaction.taggingStrength')}
                     disabled={!canEdit}
                     value={ruleset.movement.interaction.taggingStrength}
@@ -670,14 +680,14 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
             <>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <SelectField
-                  label="Ammo Rule"
+                  label={t('备弹规则', 'Ammo Rule')}
                   diff={isDiff('arsenal.gunplay.ammoMode')}
                   disabled={!canEdit}
                   value={ruleset.arsenal.gunplay.ammoMode}
                   options={[
-                    ['native', 'Native (Limited Reserve)'],
-                    ['infinite_reserve', 'Infinite Reserve'],
-                    ['bottomless_mag', 'Bottomless Magazine'],
+                    ['native', t('原生有限备弹', 'Native (Limited Reserve)')],
+                    ['infinite_reserve', t('无限备弹（需换弹）', 'Infinite Reserve')],
+                    ['bottomless_mag', t('无限弹匣（免换弹）', 'Bottomless Magazine')],
                   ]}
                   onChange={(v) =>
                     mutate((d) => {
@@ -686,7 +696,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <NumberField
-                  label="Move Inaccuracy Scale"
+                  label={t('移动散布倍率', 'Move Inaccuracy Scale')}
                   diff={isDiff('arsenal.gunplay.moveInaccuracyScale')}
                   disabled={!canEdit}
                   value={ruleset.arsenal.gunplay.moveInaccuracyScale}
@@ -700,7 +710,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <NumberField
-                  label="Recoil Scale"
+                  label={t('后坐力倍率', 'Recoil Scale')}
                   diff={isDiff('arsenal.gunplay.recoilScale')}
                   disabled={!canEdit}
                   value={ruleset.arsenal.gunplay.recoilScale}
@@ -717,7 +727,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <ToggleField
-                  label="Headshot Only"
+                  label={t('仅限爆头伤害', 'Headshot Only')}
                   diff={isDiff('arsenal.gunplay.headshotOnly')}
                   disabled={!canEdit}
                   checked={ruleset.arsenal.gunplay.headshotOnly}
@@ -728,7 +738,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <ToggleField
-                  label="Wallbang Penetration"
+                  label={t('墙体穿透 (Wallbang)', 'Wallbang Penetration')}
                   diff={isDiff('arsenal.gunplay.penetrationEnabled')}
                   disabled={!canEdit}
                   checked={ruleset.arsenal.gunplay.penetrationEnabled}
@@ -739,7 +749,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <ToggleField
-                  label="Throwables Enabled"
+                  label={t('启用投掷物 (闪/烟/雷/火)', 'Throwables Enabled')}
                   diff={isDiff('arsenal.throwables.enabled')}
                   disabled={!canEdit}
                   checked={ruleset.arsenal.throwables.enabled}
@@ -750,7 +760,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <ToggleField
-                  label="Aim Punch"
+                  label={t('受击准星上跳 (Aim Punch)', 'Aim Punch')}
                   diff={isDiff('arsenal.gunplay.aimPunchEnabled')}
                   disabled={!canEdit}
                   checked={ruleset.arsenal.gunplay.aimPunchEnabled}
@@ -764,7 +774,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
 
               <div>
                 <div className="text-xs font-semibold text-zinc-400 mb-1.5">
-                  Enabled Weapon Plugins
+                  {t('本局启用武器插件（点击开关）', 'Enabled Weapon Plugins')}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {allWeapons.map((w) => {
@@ -798,7 +808,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                 <div className="pt-3 border-t border-zinc-800 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-zinc-300">
-                      Per-Weapon Plugin Override
+                      {t('单把武器独立数值覆盖', 'Per-Weapon Plugin Override')}
                     </span>
                     <select
                       value={selectedWeaponEdit}
@@ -814,7 +824,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     <NumberField
-                      label="Base Damage"
+                      label={t('基础伤害', 'Base Damage')}
                       diff={selWeaponOv.baseDamage !== undefined}
                       disabled={!canEdit}
                       value={selWeaponOv.baseDamage ?? selWeaponDef.damage.baseDamage}
@@ -831,7 +841,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                       }
                     />
                     <NumberField
-                      label="Fire Rate (RPM)"
+                      label={t('射速 (RPM)', 'Fire Rate (RPM)')}
                       diff={selWeaponOv.rpm !== undefined}
                       disabled={!canEdit}
                       value={selWeaponOv.rpm ?? selWeaponDef.trigger.rpm}
@@ -848,7 +858,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                       }
                     />
                     <NumberField
-                      label="Magazine Size"
+                      label={t('弹匣容量', 'Magazine Size')}
                       diff={selWeaponOv.magazineSize !== undefined}
                       disabled={!canEdit}
                       value={selWeaponOv.magazineSize ?? selWeaponDef.reload.magazineSize}
@@ -865,7 +875,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                       }
                     />
                     <NumberField
-                      label="Price ($)"
+                      label={t('购买价格 ($)', 'Price ($)')}
                       diff={selWeaponOv.price !== undefined}
                       disabled={!canEdit}
                       value={selWeaponOv.price ?? selWeaponDef.price}
@@ -891,11 +901,14 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
             <>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <SelectField
-                  label="Active Arena Map"
+                  label={t('当前对战地图', 'Active Arena Map')}
                   diff={isDiff('map.selection.mapId')}
                   disabled={!canEdit}
                   value={ruleset.map.selection.mapId}
-                  options={MAPS.map((m) => [m.id, `${m.name} (${m.tags.slice(0, 2).join(', ')})`])}
+                  options={MAPS.map((m) => [
+                    m.id,
+                    getMapLabel(lang, m.id, `${m.name} (${m.tags.slice(0, 2).join(', ')})`),
+                  ])}
                   onChange={(v) =>
                     mutate((d) => {
                       d.map.selection.mapId = v;
@@ -903,14 +916,14 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <SelectField
-                  label="Destruction Level"
+                  label={t('场景可破坏等级', 'Destruction Level')}
                   diff={isDiff('map.destruction.level')}
                   disabled={!canEdit}
                   value={ruleset.map.destruction.level}
                   options={[
-                    ['off', 'Off'],
-                    ['props_only', 'L1 Props (Glass / Wood Shutters)'],
-                    ['light_walls', 'L1+ Structural Walls'],
+                    ['off', t('关闭', 'Off')],
+                    ['props_only', t('L1 轻型掩体（玻璃 / 木板挡板）', 'L1 Props (Glass / Wood Shutters)')],
+                    ['light_walls', t('L1+ 结构墙体破坏', 'L1+ Structural Walls')],
                   ]}
                   onChange={(v) =>
                     mutate((d) => {
@@ -919,14 +932,14 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <SelectField
-                  label="Cover Density Layer"
+                  label={t('掩体密度层', 'Cover Density Layer')}
                   diff={isDiff('map.layout.coverLayer')}
                   disabled={!canEdit}
                   value={ruleset.map.layout.coverLayer}
                   options={[
-                    ['minimal', 'Minimal (Pure Aim)'],
-                    ['standard', 'Standard'],
-                    ['dense', 'Dense (Extra Pillars)'],
+                    ['minimal', t('极简（纯拼枪）', 'Minimal (Pure Aim)')],
+                    ['standard', t('标准竞技掩体', 'Standard')],
+                    ['dense', t('密集（额外立柱遮挡）', 'Dense (Extra Pillars)')],
                   ]}
                   onChange={(v) =>
                     mutate((d) => {
@@ -935,7 +948,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <NumberField
-                  label="Map Scale"
+                  label={t('地图整体缩放倍率', 'Map Scale')}
                   diff={isDiff('map.layout.mapScale')}
                   disabled={!canEdit}
                   value={ruleset.map.layout.mapScale}
@@ -952,7 +965,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <ToggleField
-                  label="Parkour Layer"
+                  label={t('开启跑酷层板', 'Parkour Layer')}
                   diff={isDiff('map.layout.parkourLayerEnabled')}
                   disabled={!canEdit}
                   checked={ruleset.map.layout.parkourLayerEnabled}
@@ -963,7 +976,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <ToggleField
-                  label="Jump Pads"
+                  label={t('地图弹射跳板', 'Jump Pads')}
                   diff={isDiff('map.interactives.mapJumpPadsEnabled')}
                   disabled={!canEdit}
                   checked={ruleset.map.interactives.mapJumpPadsEnabled}
@@ -974,7 +987,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <ToggleField
-                  label="Bullet Destruction"
+                  label={t('子弹可击碎掩体', 'Bullet Destruction')}
                   diff={isDiff('map.destruction.bulletDestruction')}
                   disabled={!canEdit}
                   checked={ruleset.map.destruction.bulletDestruction}
@@ -985,7 +998,7 @@ export const RoomConfigPanel: React.FC<Props> = ({ ruleset, canEdit, onChange, c
                   }
                 />
                 <ToggleField
-                  label="Reset Each Round"
+                  label={t('每回合复原破坏状态', 'Reset Each Round')}
                   diff={isDiff('map.destruction.resetEachRound')}
                   disabled={!canEdit}
                   checked={ruleset.map.destruction.resetEachRound}
@@ -1017,7 +1030,7 @@ function FieldWrapper({
     <label className="flex flex-col gap-1">
       <span className="flex items-center justify-between text-[11px] font-medium text-zinc-400">
         <span>{label}</span>
-        {diff && <span className="w-2 h-2 rounded-full bg-amber-400" title="Modified from preset" />}
+        {diff && <span className="w-2 h-2 rounded-full bg-amber-400" title="已相对默认预设修改" />}
       </span>
       {children}
     </label>

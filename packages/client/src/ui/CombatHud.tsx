@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Shield } from 'lucide-react';
 import { gameClient, type HudState } from '../engine/GameClient';
+import { getMapLabel, LanguageToggle, useI18n } from '../i18n';
 import { useAppStore } from '../store/appStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { BuyMenu } from './BuyMenu';
@@ -9,13 +10,13 @@ import { RoomConfigPanel } from './RoomConfigPanel';
 export const CombatHud: React.FC = () => {
   const app = useAppStore();
   const settings = useSettingsStore();
+  const { lang, t } = useI18n();
   const [hud, setHud] = useState<HudState | null>(null);
   const crosshairCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastUiSyncRef = useRef(0);
 
   useEffect(() => {
     return gameClient.subscribeHud((next) => {
-      // Draw dynamic crosshair & hitmarker at full render FPS directly onto Canvas
       const c = crosshairCanvasRef.current;
       if (c) {
         if (c.width !== window.innerWidth || c.height !== window.innerHeight) {
@@ -56,7 +57,6 @@ export const CombatHud: React.FC = () => {
             ctx.globalAlpha = 1;
           }
 
-          // Hitmarker flash
           if (next.hitmarkerAlpha > 0.02) {
             ctx.save();
             ctx.strokeStyle = next.hitmarkerHeadshot ? '#ef4444' : '#ffffff';
@@ -128,12 +128,12 @@ export const CombatHud: React.FC = () => {
           <div className="px-3 border-x border-zinc-800 text-center">
             <div className="text-[10px] uppercase tracking-widest text-zinc-400">
               {hud.phase === 'round_freeze'
-                ? 'FREEZE'
+                ? t('准备冻结', 'FREEZE')
                 : hud.phase === 'warmup'
-                  ? 'WARMUP'
+                  ? t('热身模式', 'WARMUP')
                   : hud.phase === 'post_match'
-                    ? 'MATCH OVER'
-                    : `R${hud.roundNumber}`}
+                    ? t('比赛结束', 'MATCH OVER')
+                    : t(`第 ${hud.roundNumber} 回合`, `R${hud.roundNumber}`)}
             </div>
             <div className="text-sm font-bold font-mono text-zinc-100">
               {formatTime(hud.phaseRemainingSec)}
@@ -158,9 +158,9 @@ export const CombatHud: React.FC = () => {
                 {k.killerName}
               </span>
               <span className="text-zinc-400 font-mono text-[11px]">[{k.weaponShort}]</span>
-              {k.headshot && <span className="text-red-400 font-bold text-[10px]">HS</span>}
-              {k.wallbang && <span className="text-orange-300 text-[10px]">WB</span>}
-              {k.throughSmoke && <span className="text-zinc-300 text-[10px]">SMK</span>}
+              {k.headshot && <span className="text-red-400 font-bold text-[10px]">{t('爆头', 'HS')}</span>}
+              {k.wallbang && <span className="text-orange-300 text-[10px]">{t('穿墙', 'WB')}</span>}
+              {k.throughSmoke && <span className="text-zinc-300 text-[10px]">{t('穿烟', 'SMK')}</span>}
               <span className={k.victimTeam === 'T' ? 'text-amber-400 font-semibold' : 'text-sky-400 font-semibold'}>
                 {k.victimName}
               </span>
@@ -183,7 +183,11 @@ export const CombatHud: React.FC = () => {
                   : 'text-amber-400'
             }`}
           >
-            {!hud.onGround ? 'AIR' : hud.accurateMove ? 'ACCURATE' : 'MOVING'}
+            {!hud.onGround
+              ? t('腾空', 'AIR')
+              : hud.accurateMove
+                ? t('急停精准', 'ACCURATE')
+                : t('移动失准', 'MOVING')}
           </span>
         </div>
       )}
@@ -192,7 +196,7 @@ export const CombatHud: React.FC = () => {
       {hud && (
         <div className="absolute bottom-4 left-4 flex items-center gap-4 bg-zinc-950/80 border border-zinc-800/90 px-4 py-2.5 rounded-xl">
           <div>
-            <div className="text-[10px] uppercase text-zinc-400">Health</div>
+            <div className="text-[10px] uppercase text-zinc-400">{t('生命值', 'Health')}</div>
             <div
               className={`text-2xl font-black font-mono ${
                 hud.hp <= 25 ? 'text-red-400' : 'text-zinc-100'
@@ -205,13 +209,13 @@ export const CombatHud: React.FC = () => {
             <Shield className={`w-4 h-4 ${hud.hasHelmet ? 'text-sky-400' : 'text-zinc-400'}`} />
             <div>
               <div className="text-[10px] uppercase text-zinc-400">
-                {hud.hasHelmet ? 'Kevlar+Helm' : 'Armor'}
+                {hud.hasHelmet ? t('防弹衣+头盔', 'Kevlar+Helm') : t('护甲', 'Armor')}
               </div>
               <div className="text-lg font-bold font-mono text-zinc-200">{Math.ceil(hud.armor)}</div>
             </div>
           </div>
           <div className="border-l border-zinc-800 pl-3">
-            <div className="text-[10px] uppercase text-zinc-400">Money</div>
+            <div className="text-[10px] uppercase text-zinc-400">{t('资金', 'Money')}</div>
             <div className="text-lg font-bold font-mono text-emerald-400">${hud.money}</div>
           </div>
         </div>
@@ -222,10 +226,10 @@ export const CombatHud: React.FC = () => {
         <div className="absolute bottom-4 right-4 flex flex-col items-end gap-1.5">
           <div className="flex gap-1.5">
             {[
-              { slot: 4, label: 'FLASH', count: hud.grenades.flashbang },
-              { slot: 5, label: 'SMOKE', count: hud.grenades.smoke },
-              { slot: 3, label: 'HE', count: hud.grenades.hegrenade },
-              { slot: 6, label: 'MOLY', count: hud.grenades.molotov },
+              { slot: 4, label: t('闪光', 'FLASH'), count: hud.grenades.flashbang },
+              { slot: 5, label: t('烟雾', 'SMOKE'), count: hud.grenades.smoke },
+              { slot: 3, label: t('高爆', 'HE'), count: hud.grenades.hegrenade },
+              { slot: 6, label: t('燃烧', 'MOLY'), count: hud.grenades.molotov },
             ].map((g) => (
               <div
                 key={g.slot}
@@ -245,7 +249,9 @@ export const CombatHud: React.FC = () => {
             <div className="text-right">
               <div className="text-xs font-bold text-zinc-200">{hud.weaponName}</div>
               <div className="text-[10px] text-zinc-400">
-                {hud.reloading ? 'RELOADING...' : 'B: Buy · R: Reload · Q: Switch'}
+                {hud.reloading
+                  ? t('正在换弹...', 'RELOADING...')
+                  : t('B: 购买 · R: 换弹 · Q: 切枪', 'B: Buy · R: Reload · Q: Switch')}
               </div>
             </div>
             {hud.activeSlot < 2 && (
@@ -264,7 +270,10 @@ export const CombatHud: React.FC = () => {
           onClick={() => gameClient.input.requestLock()}
           className="pointer-events-auto absolute top-20 left-1/2 -translate-x-1/2 cursor-pointer bg-amber-500/95 hover:bg-amber-400 text-zinc-950 font-bold text-xs px-4 py-2 rounded-full shadow-lg"
         >
-          Click Arena to Lock Mouse & Aim · Esc for Menu · B for Buy Menu
+          {t(
+            '点击画面锁定准星瞄准 · Esc 打开菜单 / 调参 · B 打开购买菜单',
+            'Click Arena to Lock Mouse & Aim · Esc for Menu · B for Buy Menu',
+          )}
         </div>
       )}
 
@@ -273,14 +282,14 @@ export const CombatHud: React.FC = () => {
         <div className="pointer-events-auto fixed inset-0 bg-black/70 flex items-center justify-center p-4">
           <div className="bg-zinc-900 border border-zinc-700 rounded-2xl p-6 max-w-md w-full text-center space-y-4">
             <div className="text-xs uppercase tracking-widest text-amber-400 font-bold">
-              Match Complete
+              {t('对局结束', 'Match Complete')}
             </div>
             <div className="text-3xl font-black">
               {hud.scoreT > hud.scoreCT
-                ? 'Terrorists Win'
+                ? t('进攻方 (T) 获胜', 'Terrorists Win')
                 : hud.scoreCT > hud.scoreT
-                  ? 'Counter-Terrorists Win'
-                  : 'Draw'}
+                  ? t('防守方 (CT) 获胜', 'Counter-Terrorists Win')
+                  : t('平局', 'Draw')}
             </div>
             <div className="text-xl font-mono text-zinc-300">
               <span className="text-amber-400">{hud.scoreT}</span> :{' '}
@@ -291,13 +300,13 @@ export const CombatHud: React.FC = () => {
                 onClick={() => gameClient.sendControl({ action: 'save_replay' })}
                 className="flex-1 py-2.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-zinc-950 font-bold text-sm"
               >
-                Watch OW Replay
+                {t('观看守望同款回放', 'Watch OW Replay')}
               </button>
               <button
                 onClick={() => gameClient.sendControl({ action: 'return_lobby' })}
                 className="flex-1 py-2.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-semibold text-sm"
               >
-                Back to Lobby
+                {t('返回房间大厅', 'Back to Lobby')}
               </button>
             </div>
           </div>
@@ -311,19 +320,20 @@ export const CombatHud: React.FC = () => {
             <div className="flex justify-between items-center mb-3 pb-2 border-b border-zinc-800">
               <span className="font-bold text-sm">{app.roomState.roomName}</span>
               <span className="text-xs font-mono text-zinc-400">
-                {app.roomState.ruleset.map.selection.mapId} · {app.roomState.ruleset.global.rules.tickRate}Hz
+                {getMapLabel(lang, app.roomState.ruleset.map.selection.mapId, app.roomState.ruleset.map.selection.mapId)} ·{' '}
+                {app.roomState.ruleset.global.rules.tickRate}Hz
               </span>
             </div>
             <table className="w-full text-xs">
               <thead>
                 <tr className="text-zinc-400 border-b border-zinc-800 text-left">
-                  <th className="py-1.5">Player</th>
-                  <th>Team</th>
-                  <th className="text-right">K</th>
-                  <th className="text-right">D</th>
-                  <th className="text-right">DMG</th>
+                  <th className="py-1.5">{t('玩家', 'Player')}</th>
+                  <th>{t('阵营', 'Team')}</th>
+                  <th className="text-right">{t('击杀', 'K')}</th>
+                  <th className="text-right">{t('死亡', 'D')}</th>
+                  <th className="text-right">{t('伤害', 'DMG')}</th>
                   <th className="text-right">$</th>
-                  <th className="text-right">Ping</th>
+                  <th className="text-right">{t('延迟', 'Ping')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -367,7 +377,10 @@ export const CombatHud: React.FC = () => {
       {app.pauseMenuOpen && (
         <div className="pointer-events-auto fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-zinc-900 border border-zinc-700 rounded-2xl p-6 space-y-3 shadow-2xl">
-            <h2 className="text-lg font-bold text-center text-zinc-100">Match Paused</h2>
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-zinc-100">{t('比赛已暂停', 'Match Paused')}</h2>
+              <LanguageToggle />
+            </div>
             <button
               onClick={() => {
                 app.setPauseMenuOpen(false);
@@ -375,33 +388,33 @@ export const CombatHud: React.FC = () => {
               }}
               className="w-full py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-sm"
             >
-              Resume Match
+              {t('继续对战', 'Resume Match')}
             </button>
             {isHost && ruleset?.global.rules.allowLiveHostTuning && (
               <button
                 onClick={() => app.setLiveTuningOpen(true)}
                 className="w-full py-2.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-sm font-medium"
               >
-                Live Ruleset Tuning (4 Modules)
+                {t('局内实时调参（四大模块）', 'Live Ruleset Tuning (4 Modules)')}
               </button>
             )}
             <button
               onClick={() => app.setSettingsOpen(true)}
               className="w-full py-2.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-sm font-medium"
             >
-              Settings & Crosshair
+              {t('灵敏度、准星与画面设置', 'Settings & Crosshair')}
             </button>
             <button
               onClick={() => gameClient.sendControl({ action: 'save_replay' })}
               className="w-full py-2.5 rounded-lg bg-sky-500/20 border border-sky-500/40 hover:bg-sky-500/30 text-sky-200 text-sm font-medium"
             >
-              Save & Watch OW Replay
+              {t('保存并观看守望同款回放', 'Save & Watch OW Replay')}
             </button>
             <button
               onClick={() => gameClient.sendControl({ action: 'return_lobby' })}
               className="w-full py-2.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-sm font-medium"
             >
-              Return to Room Lobby
+              {t('返回房间大厅', 'Return to Room Lobby')}
             </button>
             <button
               onClick={() => {
@@ -411,7 +424,7 @@ export const CombatHud: React.FC = () => {
               }}
               className="w-full py-2.5 rounded-lg bg-red-500/15 border border-red-500/30 hover:bg-red-500/25 text-red-300 text-sm font-medium"
             >
-              Leave to Main Menu
+              {t('退出至主菜单', 'Leave to Main Menu')}
             </button>
           </div>
         </div>
@@ -422,12 +435,14 @@ export const CombatHud: React.FC = () => {
         <div className="pointer-events-auto fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
           <div className="w-full max-w-4xl bg-zinc-900 border border-zinc-700 rounded-2xl p-5 max-h-[90vh] overflow-y-auto space-y-3">
             <div className="flex justify-between items-center">
-              <h3 className="font-bold text-base">Live Host Ruleset Hot-Tuning</h3>
+              <h3 className="font-bold text-base">
+                {t('房主局内热调参数（四大模块）', 'Live Host Ruleset Hot-Tuning')}
+              </h3>
               <button
                 onClick={() => app.setLiveTuningOpen(false)}
                 className="px-3 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs"
               >
-                Done
+                {t('完成', 'Done')}
               </button>
             </div>
             <RoomConfigPanel
