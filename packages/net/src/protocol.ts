@@ -104,6 +104,15 @@ export interface SnapshotPlayerState {
   aimPunchPitchDeg: number;
   aimPunchYawDeg: number;
   inaccuracyTotal: number;
+  deployRemaining: number;
+  deployTotal: number;
+  reloadTotal: number;
+  inspectRemaining: number;
+  silencerDetached: boolean;
+  meleeSwingCount: number;
+  lastMeleeHeavy: boolean;
+  grenadePinPulled: boolean;
+  grenadeThrowAnim: number;
 }
 
 export interface WorldSnapshotPacket {
@@ -330,8 +339,17 @@ export function encodeSnapshotDelta(snap: WorldSnapshotPacket): Uint8Array {
     dv.setInt16(off + 66, Math.round(p.aimPunchPitchDeg * 100), true);
     dv.setInt16(off + 68, Math.round(p.aimPunchYawDeg * 100), true);
     dv.setUint16(off + 70, Math.min(65535, Math.round(p.inaccuracyTotal * 10000)), true);
-    dv.setUint32(off + 72, 0, true);
-    dv.setUint16(off + 76, 0, true);
+    dv.setUint8(off + 72, Math.min(255, Math.round(p.deployRemaining * 100)));
+    dv.setUint8(off + 73, Math.min(255, Math.round(p.deployTotal * 100)));
+    dv.setUint8(off + 74, Math.min(255, Math.round(p.reloadTotal * 50)));
+    dv.setUint8(off + 75, Math.min(255, Math.round(p.inspectRemaining * 50)));
+    dv.setUint8(off + 76, Math.min(255, Math.round(p.grenadeThrowAnim * 200)));
+    const flags2 =
+      (p.silencerDetached ? 1 : 0) |
+      (p.lastMeleeHeavy ? 2 : 0) |
+      (p.grenadePinPulled ? 4 : 0) |
+      ((p.meleeSwingCount & 0x1f) << 3);
+    dv.setUint8(off + 77, flags2);
   }
 
   const tailLenOff = headerSize + playersSize;
@@ -420,6 +438,15 @@ export function decodeSnapshotDelta(bytes: Uint8Array): WorldSnapshotPacket {
       aimPunchPitchDeg: dv.getInt16(off + 66, true) / 100,
       aimPunchYawDeg: dv.getInt16(off + 68, true) / 100,
       inaccuracyTotal: dv.getUint16(off + 70, true) / 10000,
+      deployRemaining: dv.getUint8(off + 72) / 100,
+      deployTotal: dv.getUint8(off + 73) / 100,
+      reloadTotal: dv.getUint8(off + 74) / 50,
+      inspectRemaining: dv.getUint8(off + 75) / 50,
+      grenadeThrowAnim: dv.getUint8(off + 76) / 200,
+      silencerDetached: (dv.getUint8(off + 77) & 1) !== 0,
+      lastMeleeHeavy: (dv.getUint8(off + 77) & 2) !== 0,
+      grenadePinPulled: (dv.getUint8(off + 77) & 4) !== 0,
+      meleeSwingCount: (dv.getUint8(off + 77) >>> 3) & 0x1f,
     });
   }
 

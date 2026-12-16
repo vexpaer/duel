@@ -6,6 +6,42 @@ import {
 
 export const PRESET_CS2_DUEL_1V1: MatchRuleset = createDefaultCS2Ruleset();
 
+export const PRESET_CS2_CARGO_SHIP: MatchRuleset = mergeRulesetOverrides(
+  createDefaultCS2Ruleset(),
+  {
+    id: 'cs2_cargo_ship',
+    name: 'CS2 Cargo Ship (运输船)',
+    global: {
+      match: {
+        maxPlayers: 10,
+        teamFormat: '5v5',
+        winScore: 13,
+        roundTimeSec: 90,
+        freezeTimeSec: 3,
+        postRoundTimeSec: 3,
+        warmupEnabled: false,
+      },
+      visuals: {
+        visualPack: 'tactical_pbr',
+        hitmarkerEnabled: true,
+      },
+      rules: {
+        economyMode: 'free_loadout',
+        allowMidMatchSwap: 'anytime',
+        allowLiveHostTuning: true,
+      },
+    },
+    map: {
+      selection: {
+        mapId: 'cargo_ship',
+      },
+      layout: {
+        spawnPolicy: 'team_fixed',
+      },
+    },
+  },
+);
+
 export const PRESET_CS2_COMPETITIVE: MatchRuleset = mergeRulesetOverrides(
   createDefaultCS2Ruleset(),
   {

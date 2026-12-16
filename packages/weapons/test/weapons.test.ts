@@ -77,6 +77,9 @@ function makePlayer(id: number, name: string, team: TeamId, ruleset: MatchRulese
     secondaryWeapon: createDefaultWeaponRuntime('cs2_deagle', 7, 35),
     meleeWeapon: createDefaultWeaponRuntime('cs2_knife', 0, 0),
     grenades: { flashbang: 1, smoke: 1, hegrenade: 1, molotov: 1 },
+    grenadePinPulled: false,
+    grenadePullTime: 0,
+    grenadeThrowAnim: 0,
     kills: 0,
     deaths: 0,
     assists: 0,
@@ -200,5 +203,237 @@ describe('@duel/weapons Recoil, Spread & CS2 Damage Matrix', () => {
     expect(victim.alive).toBe(false);
     expect(victim.hp).toBe(0);
     expect(out.events.some((e) => e.type === 'kill' && e.weaponId === 'cs2_knife')).toBe(true);
+  });
+
+  it('registers all 22 CS2 weapons and handles shotguns, ADS zoom, silencer toggle, and Zeus', () => {
+    const ruleset = createDefaultCS2Ruleset();
+    const expectedIds = [
+      'cs2_ak47',
+      'cs2_m4a4',
+      'cs2_m4a1s',
+      'cs2_galil',
+      'cs2_famas',
+      'cs2_aug',
+      'cs2_sg553',
+      'cs2_awp',
+      'cs2_ssg08',
+      'cs2_mac10',
+      'cs2_mp9',
+      'cs2_p90',
+      'cs2_nova',
+      'cs2_xm1014',
+      'cs2_deagle',
+      'cs2_usps',
+      'cs2_glock',
+      'cs2_p250',
+      'cs2_fiveseven',
+      'cs2_tec9',
+      'cs2_zeus',
+      'cs2_knife',
+    ];
+    expect(weaponRegistry.listAll().length).toBeGreaterThanOrEqual(22);
+    for (const id of expectedIds) {
+      expect(weaponRegistry.get(id)).toBeDefined();
+    }
+
+    const map: MapDocument = {
+      version: 1,
+      id: 'arsenal_range',
+      name: 'Arsenal Range',
+      description: '',
+      tags: [],
+      bounds: { min: { x: -30, y: -5, z: -30 }, max: { x: 30, y: 20, z: 30 } },
+      baseGeometry: [
+        { id: 'floor', min: { x: -20, y: -1, z: -20 }, max: { x: 20, y: 0, z: 20 }, material: 'concrete' },
+      ],
+      structuralElements: [],
+      semanticZones: [],
+      interactives: [],
+    };
+    const world = new ChunkedWorld(map);
+
+    // 1. Nova multi-pellet shot & interruptible single-shell reload
+    const sgPlayer = makePlayer(1, 'Shotgunner', 'T', ruleset);
+    sgPlayer.primaryWeapon = createRuntimeForWeapon('cs2_nova', ruleset);
+    sgPlayer.primaryWeapon.deployRemaining = 0;
+    sgPlayer.activeSlot = 0;
+
+    const fireCmd = createEmptyUserCmd(1, 1);
+    fireCmd.buttons = BUTTON.FIRE;
+    const novaShot = stepWeaponRuntime({
+      player: sgPlayer,
+      allPlayers: [sgPlayer],
+      cmd: fireCmd,
+      prevButtons: 0,
+      dt: 1 / 64,
+      tick: 1,
+      matchSeed: 99,
+      ruleset,
+      world,
+      smokes: [],
+      getPoseForLagComp: () => null,
+      onDamageElement: () => null,
+    });
+    expect(novaShot.events.filter((e) => e.type === 'shot').length).toBe(9);
+    expect(sgPlayer.primaryWeapon.magAmmo).toBe(7);
+
+    // Clear fire cooldown before reloading
+    for (let t = 2; t <= 80; t++) {
+      stepWeaponRuntime({
+        player: sgPlayer,
+        allPlayers: [sgPlayer],
+        cmd: createEmptyUserCmd(t, t),
+        prevButtons: 0,
+        dt: 1 / 64,
+        tick: t,
+        matchSeed: 99,
+        ruleset,
+        world,
+        smokes: [],
+        getPoseForLagComp: () => null,
+        onDamageElement: () => null,
+      });
+    }
+
+    // Also fire 2 more shots so magAmmo drops to 5
+    sgPlayer.primaryWeapon.magAmmo = 5;
+    const relCmd = createEmptyUserCmd(81, 81);
+    relCmd.buttons = BUTTON.RELOAD;
+    stepWeaponRuntime({
+      player: sgPlayer,
+      allPlayers: [sgPlayer],
+      cmd: relCmd,
+      prevButtons: 0,
+      dt: 1 / 64,
+      tick: 81,
+      matchSeed: 99,
+      ruleset,
+      world,
+      smokes: [],
+      getPoseForLagComp: () => null,
+      onDamageElement: () => null,
+    });
+    expect(sgPlayer.primaryWeapon.reloadRemaining).toBeGreaterThan(0);
+
+    // Step until one shell inserts cleanly
+    let sawShell = false;
+    for (let t = 82; t < 160; t++) {
+      const rOut = stepWeaponRuntime({
+        player: sgPlayer,
+        allPlayers: [sgPlayer],
+        cmd: createEmptyUserCmd(t, t),
+        prevButtons: 0,
+        dt: 1 / 64,
+        tick: t,
+        matchSeed: 99,
+        ruleset,
+        world,
+        smokes: [],
+        getPoseForLagComp: () => null,
+        onDamageElement: () => null,
+      });
+      if (rOut.events.some((e) => e.type === 'shell_insert')) {
+        sawShell = true;
+        break;
+      }
+    }
+    expect(sawShell).toBe(true);
+    expect(sgPlayer.primaryWeapon.magAmmo).toBe(6);
+
+    // Interrupt reload by pulling trigger immediately!
+    const interruptCmd = createEmptyUserCmd(200, 200);
+    interruptCmd.buttons = BUTTON.FIRE;
+    const interruptOut = stepWeaponRuntime({
+      player: sgPlayer,
+      allPlayers: [sgPlayer],
+      cmd: interruptCmd,
+      prevButtons: 0,
+      dt: 1 / 64,
+      tick: 200,
+      matchSeed: 99,
+      ruleset,
+      world,
+      smokes: [],
+      getPoseForLagComp: () => null,
+      onDamageElement: () => null,
+    });
+    expect(interruptOut.events.some((e) => e.type === 'shot')).toBe(true);
+    expect(sgPlayer.primaryWeapon.reloadRemaining).toBe(0);
+
+    // 2. AUG ADS Zoom
+    const augPlayer = makePlayer(2, 'Optic', 'CT', ruleset);
+    augPlayer.primaryWeapon = createRuntimeForWeapon('cs2_aug', ruleset);
+    augPlayer.primaryWeapon.deployRemaining = 0;
+    augPlayer.activeSlot = 0;
+    const adsCmd = createEmptyUserCmd(1, 1);
+    adsCmd.buttons = BUTTON.ALT_FIRE;
+    stepWeaponRuntime({
+      player: augPlayer,
+      allPlayers: [augPlayer],
+      cmd: adsCmd,
+      prevButtons: 0,
+      dt: 1 / 64,
+      tick: 1,
+      matchSeed: 10,
+      ruleset,
+      world,
+      smokes: [],
+      getPoseForLagComp: () => null,
+      onDamageElement: () => null,
+    });
+    expect(augPlayer.primaryWeapon.scopeLevel).toBe(1);
+
+    // 3. USP-S Silencer Toggle
+    const uspPlayer = makePlayer(3, 'Agent', 'CT', ruleset);
+    uspPlayer.secondaryWeapon = createRuntimeForWeapon('cs2_usps', ruleset);
+    uspPlayer.secondaryWeapon.deployRemaining = 0;
+    uspPlayer.activeSlot = 1;
+    const silCmd = createEmptyUserCmd(1, 1);
+    silCmd.buttons = BUTTON.ALT_FIRE;
+    const toggleOut = stepWeaponRuntime({
+      player: uspPlayer,
+      allPlayers: [uspPlayer],
+      cmd: silCmd,
+      prevButtons: 0,
+      dt: 1 / 64,
+      tick: 1,
+      matchSeed: 10,
+      ruleset,
+      world,
+      smokes: [],
+      getPoseForLagComp: () => null,
+      onDamageElement: () => null,
+    });
+    expect(uspPlayer.secondaryWeapon.silencerDetached).toBe(true);
+    expect(toggleOut.events.some((e) => e.type === 'silencer_toggle' && e.detached)).toBe(true);
+
+    // 4. Zeus x27 lethal hit at 2.5m
+    const zAttacker = makePlayer(4, 'ZeusUser', 'T', ruleset);
+    zAttacker.secondaryWeapon = createRuntimeForWeapon('cs2_zeus', ruleset);
+    zAttacker.secondaryWeapon.deployRemaining = 0;
+    zAttacker.activeSlot = 1;
+    zAttacker.pos = { x: 0, y: 0, z: 2.5 };
+    zAttacker.yaw = 0;
+    const zTarget = makePlayer(5, 'ZeusTarget', 'CT', ruleset);
+    zTarget.pos = { x: 0, y: 0, z: 0 };
+
+    const zCmd = createEmptyUserCmd(1, 1);
+    zCmd.buttons = BUTTON.FIRE;
+    const zOut = stepWeaponRuntime({
+      player: zAttacker,
+      allPlayers: [zAttacker, zTarget],
+      cmd: zCmd,
+      prevButtons: 0,
+      dt: 1 / 64,
+      tick: 1,
+      matchSeed: 10,
+      ruleset,
+      world,
+      smokes: [],
+      getPoseForLagComp: () => null,
+      onDamageElement: () => null,
+    });
+    expect(zTarget.alive).toBe(false);
+    expect(zOut.events.some((e) => e.type === 'kill' && e.weaponId === 'cs2_zeus')).toBe(true);
   });
 });

@@ -254,3 +254,40 @@ export const PISTOL_LIGHT_RECOIL_PATTERN: readonly RecoilPoint[] = Array.from({ 
 export const SNIPER_KICK_PATTERN: readonly RecoilPoint[] = [
   { pitchDeg: 2.2, yawDeg: 0.0 },
 ];
+
+export const SHOTGUN_KICK_PATTERN: readonly RecoilPoint[] = [
+  { pitchDeg: 2.8, yawDeg: 0.0 },
+  { pitchDeg: 4.5, yawDeg: 0.25 },
+  { pitchDeg: 5.8, yawDeg: -0.2 },
+];
+
+export const FAMAS_RECOIL_PATTERN: readonly RecoilPoint[] = Array.from({ length: 25 }, (_, i) => ({
+  pitchDeg: Math.min(5.7, 0.22 + i * 0.36 - Math.max(0, i - 10) * 0.2),
+  yawDeg: Math.sin(i * 0.38) * Math.min(1.9, i * 0.14),
+}));
+
+export const GALIL_RECOIL_PATTERN: readonly RecoilPoint[] = Array.from({ length: 35 }, (_, i) => ({
+  pitchDeg: Math.min(6.4, 0.24 + i * 0.34 - Math.max(0, i - 12) * 0.22),
+  yawDeg: (i < 12 ? 0.1 * i : Math.sin((i - 12) * 0.34) * 2.45),
+}));
+
+export const AUG_RECOIL_PATTERN: readonly RecoilPoint[] = Array.from({ length: 30 }, (_, i) => ({
+  pitchDeg: Math.min(5.9, 0.2 + i * 0.33 - Math.max(0, i - 11) * 0.22),
+  yawDeg: Math.sin(i * 0.32) * Math.min(2.1, i * 0.13),
+}));
+
+export const SG553_RECOIL_PATTERN: readonly RecoilPoint[] = Array.from({ length: 30 }, (_, i) => ({
+  pitchDeg: Math.min(6.8, 0.26 + i * 0.41 - Math.max(0, i - 10) * 0.26),
+  yawDeg: (i < 14 ? -0.14 * i : Math.cos((i - 14) * 0.36) * 2.2),
+}));
+
+export const MAC10_RECOIL_PATTERN: readonly RecoilPoint[] = Array.from({ length: 30 }, (_, i) => ({
+  pitchDeg: Math.min(5.1, 0.2 + i * 0.24 - Math.max(0, i - 11) * 0.12),
+  yawDeg: Math.sin(i * 0.48) * Math.min(2.0, i * 0.14),
+}));
+
+export const P90_RECOIL_PATTERN: readonly RecoilPoint[] = Array.from({ length: 50 }, (_, i) => ({
+  pitchDeg: Math.min(5.6, 0.18 + i * 0.19 - Math.max(0, i - 16) * 0.11),
+  yawDeg: Math.sin(i * 0.35) * Math.min(2.5, i * 0.1),
+}));
+

@@ -1,10 +1,14 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   clamp,
   computePlayerHitboxes,
   DEG_TO_RAD,
   getEyeHeight,
-  lengthXZ,
   type FireZoneState,
   type GrenadeProjectileState,
   type IWorldQuery,
@@ -16,13 +20,52 @@ import {
   type Vec3,
 } from '@duel/core';
 import {
-  applyWorldSpaceBoxUVs,
-  buildWeaponMesh,
-  createCharacterRig,
-  createWorldBoxMaterial,
-  getVisualPackDef,
-  type CharacterRig,
-} from './VisualPack';
+  applyBoxWorldUVs,
+  buildProceduralSkyAndEnv,
+  createContactAoMaterial,
+  getContainerMaterialSet,
+  getCrateFaceMaterial,
+  getDeckMaterial,
+  getWorldPbrMaterial,
+  onRealSkyEnvLoaded,
+  setTextureAnisotropy,
+  type SkyEnvResult,
+} from './visuals/PbrTextures';
+import { AssetLibrary } from './visuals/AssetLibrary';
+import { buildWeaponRig, type WeaponRig } from './visuals/WeaponModels';
+import { setWeaponTextureAnisotropy } from './visuals/WeaponTextures';
+import { ViewmodelAnimator } from './visuals/ViewmodelAnimator';
+import {
+  createCharacterRigV2,
+  RagdollPool,
+  updateCharacterRigV2,
+  type CharacterRigV2,
+} from './visuals/CharacterModels';
+import { VfxSystem } from './visuals/VfxSystem';
+import { buildMapDecor, type MapDecorHandle } from './visuals/MapDecorBuilder';
+
+export interface ViewmodelAnimInput {
+  weaponId: string;
+  team: TeamId;
+  speed: number;
+  onGround: boolean;
+  velY: number;
+  stance: StanceKind;
+  aimDeltaX: number;
+  aimDeltaY: number;
+  reloading: boolean;
+  reloadRemaining: number;
+  reloadTotal: number;
+  deployRemaining: number;
+  deployTotal: number;
+  inspectRemaining: number;
+  silencerDetached: boolean;
+  meleeSwingCount: number;
+  lastMeleeHeavy: boolean;
+  grenadePinPulled: boolean;
+  grenadeThrowAnim: number;
+  shotCount: number;
+}
 
 export interface RenderPlayerInput {
   id: number;
@@ -38,6 +81,8 @@ export interface RenderPlayerInput {
   weaponId: string;
   scopeLevel: number;
   reloadRemaining: number;
+  inspectRemaining?: number;
+  silencerDetached?: boolean;
 }
 
 interface TracerEffect {
@@ -56,42 +101,68 @@ export class FpsRenderer {
   private canvas: HTMLCanvasElement;
   private renderer: THREE.WebGLRenderer | null = null;
   private worldScene = new THREE.Scene();
-  private worldCamera = new THREE.PerspectiveCamera(74, 16 / 9, 0.08, 400);
+  private worldCamera = new THREE.PerspectiveCamera(74, 16 / 9, 0.08, 420);
   private viewmodelScene = new THREE.Scene();
-  private viewmodelCamera = new THREE.PerspectiveCamera(68, 16 / 9, 0.02, 10);
+  private viewmodelCamera = new THREE.PerspectiveCamera(58, 16 / 9, 0.015, 10);
 
   private worldGroup = new THREE.Group();
-  private worldBoxMeshes = new Map<string, { mesh: THREE.Mesh; elementId?: number }>();
+  private decorGroup = new THREE.Group();
+  private decorHandle: MapDecorHandle | null = null;
+  private worldBoxMeshes = new Map<string, { obj: THREE.Object3D; elementId?: number }>();
   private interactiveGroup = new THREE.Group();
-  private playerRigs = new Map<number, CharacterRig>();
+  private playerRigs = new Map<number, CharacterRigV2>();
   private grenadeMeshes = new Map<number, THREE.Mesh>();
-  private smokeMeshes = new Map<number, THREE.Mesh>();
-  private fireMeshes = new Map<number, THREE.Group>();
   private hitboxDebugGroup = new THREE.Group();
   private persistentTracerGroup = new THREE.Group();
 
   private viewmodelPivot = new THREE.Group();
-  private viewmodelMesh: THREE.Group | null = null;
-  private currentViewmodelWeaponId = '';
-  private viewmodelKick = 0;
-  private bobPhase = 0;
+  private viewmodelRig: WeaponRig | null = null;
+  private currentViewmodelKey = '';
+  private vmAnimator = new ViewmodelAnimator();
+  private vfx: VfxSystem | null = null;
+  private ragdollPool = new RagdollPool();
+
+  private lastPlayerInfo = new Map<
+    number,
+    { pos: Vec3; yaw: number; team: TeamId; weaponId: string; alive: boolean }
+  >();
+  private lastHitImpulseByVictim = new Map<number, Vec3>();
 
   private tracerPool: TracerEffect[] = [];
   private debrisPool: DebrisParticle[] = [];
-  private ambientLight = new THREE.AmbientLight(0xffffff, 0.72);
-  private sunLight = new THREE.DirectionalLight(0xfff7ed, 1.15);
-  private vmAmbient = new THREE.AmbientLight(0xffffff, 0.85);
-  private vmDir = new THREE.DirectionalLight(0xffffff, 1.2);
+  private ambientLight = new THREE.AmbientLight(0xffffff, 0.52);
+  private hemiLight = new THREE.HemisphereLight(0xa8d5ff, 0x728090, 0.78);
+  private sunLight = new THREE.DirectionalLight(0xfff5e0, 2.55);
+  private fillLight = new THREE.DirectionalLight(0xcfe4ff, 0.82);
 
-  private activePackId = 'whitebox_pro';
+  private vmAmbient = new THREE.AmbientLight(0xffffff, 0.36);
+  private vmKeyLight = new THREE.DirectionalLight(0xfff3de, 1.35);
+  private vmRimLight = new THREE.DirectionalLight(0xbcd8f5, 0.32);
+
+  private skyEnv: SkyEnvResult | null = null;
+  private activePackId = 'tactical_pbr';
+  private activeLightingPreset = 'daylight_comp';
   private activeMapHash = '';
   private resolutionScale = 1.0;
   private shadowsEnabled = true;
+  private isSoftwareRenderer = false;
+
+  private composer: EffectComposer | null = null;
+  private gtaoPass: GTAOPass | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private vmRenderPass: RenderPass | null = null;
+  private slowComposerFrames = 0;
+  private unsubAssets: (() => void) | null = null;
+  private unsubSky: (() => void) | null = null;
+  private _vmInvQ = new THREE.Quaternion();
+  private _vmSunVec = new THREE.Vector3();
 
   // Replay overlay toggles
   xrayEnabled = false;
   tracersOverlayEnabled = false;
   hitboxDebugEnabled = false;
+  private shadowFrameCounter = 0;
+  private lastPropTemplateCount = -1;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -100,16 +171,43 @@ export class FpsRenderer {
 
   private initRenderer(): void {
     try {
+      const isHeadless = typeof navigator !== 'undefined' && navigator.webdriver === true;
       this.renderer = new THREE.WebGLRenderer({
         canvas: this.canvas,
-        antialias: true,
+        antialias: !isHeadless,
         powerPreference: 'high-performance',
       });
+      const gl = this.renderer.getContext();
+      const debugExt = gl.getExtension('WEBGL_debug_renderer_info');
+      const vendorStr = String(
+        (debugExt ? gl.getParameter(debugExt.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR)) || '',
+      );
+      const rendererStr = String(
+        (debugExt ? gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || '',
+      );
+      this.isSoftwareRenderer =
+        !debugExt ||
+        isHeadless ||
+        /SwiftShader|llvmpipe|Software|Subzero|Mesa|Microsoft Basic|WebKit WebGL|ANGLE \(Google,/i.test(
+          `${rendererStr} ${vendorStr}`,
+        );
+      this.canvas.dataset.glRenderer = rendererStr;
+      this.canvas.dataset.swMode = String(this.isSoftwareRenderer);
+      if (this.isSoftwareRenderer) {
+        setTextureAnisotropy(1);
+        setWeaponTextureAnisotropy(1);
+      }
       this.renderer.autoClear = false;
       this.renderer.shadowMap.enabled = this.shadowsEnabled;
-      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      this.renderer.shadowMap.type = this.isSoftwareRenderer
+        ? THREE.PCFShadowMap
+        : THREE.PCFSoftShadowMap;
+      if (this.isSoftwareRenderer) {
+        this.renderer.shadowMap.autoUpdate = false;
+        this.renderer.shadowMap.needsUpdate = true;
+      }
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 1.08;
+      this.renderer.toneMappingExposure = 1.20;
     } catch {
       this.renderer = null;
       return;
@@ -118,23 +216,40 @@ export class FpsRenderer {
     this.worldCamera.rotation.order = 'YXZ';
     this.viewmodelCamera.rotation.order = 'YXZ';
 
-    this.sunLight.position.set(18, 32, 14);
+    // Sunlight covering full 52m Cargo Ship deck
+    this.sunLight.position.set(22, 34, 24);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(1024, 1024);
+    const shadowRes = this.isSoftwareRenderer ? 512 : 2048;
+    this.sunLight.shadow.mapSize.set(shadowRes, shadowRes);
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.025;
     this.sunLight.shadow.camera.near = 2;
-    this.sunLight.shadow.camera.far = 90;
-    const d = 28;
+    this.sunLight.shadow.camera.far = 115;
+    const d = 34;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
 
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.35);
-    this.worldScene.add(this.ambientLight, this.sunLight, hemi);
-    this.worldScene.add(this.worldGroup, this.interactiveGroup, this.hitboxDebugGroup, this.persistentTracerGroup);
+    this.fillLight.position.set(-24, 18, -22);
 
-    this.vmDir.position.set(1, 2, 1.5);
-    this.viewmodelScene.add(this.vmAmbient, this.vmDir, this.viewmodelPivot);
+    this.worldScene.add(
+      this.ambientLight,
+      this.hemiLight,
+      this.sunLight,
+      this.fillLight,
+      this.worldGroup,
+      this.decorGroup,
+      this.interactiveGroup,
+      this.hitboxDebugGroup,
+      this.persistentTracerGroup,
+    );
+
+    this.vmKeyLight.position.set(1.8, 2.6, 1.4);
+    this.vmRimLight.position.set(-2.2, 1.2, -1.8);
+    this.viewmodelScene.add(this.vmAmbient, this.vmKeyLight, this.vmRimLight, this.viewmodelPivot);
+
+    this.vfx = new VfxSystem(this.worldScene, this.viewmodelScene);
 
     // Pre-allocate tracer pool (Zero-GC during gunfights)
     for (let i = 0; i < 48; i++) {
@@ -150,34 +265,107 @@ export class FpsRenderer {
       const line = new THREE.Line(geo, mat);
       line.visible = false;
       this.worldScene.add(line);
-      this.tracerPool.push({ line, life: 0, maxLife: 0.12 });
+      this.tracerPool.push({ line, life: 0, maxLife: 0.09 });
     }
 
     // Pre-allocate debris pool
-    const debGeo = new THREE.BoxGeometry(0.16, 0.16, 0.06);
+    const debGeo = new THREE.BoxGeometry(0.14, 0.14, 0.06);
     for (let i = 0; i < 64; i++) {
-      const mat = new THREE.MeshStandardMaterial({ color: 0x93c5fd, transparent: true, opacity: 0.85 });
+      const mat = new THREE.MeshStandardMaterial({ color: 0x93c5fd, transparent: true, opacity: 0.88 });
       const mesh = new THREE.Mesh(debGeo, mat);
       mesh.visible = false;
       this.worldScene.add(mesh);
       this.debrisPool.push({ mesh, vel: { x: 0, y: 0, z: 0 }, life: 0 });
     }
 
-    this.applyVisualPack('whitebox_pro', 'daylight_comp');
+    this.applyVisualPack('tactical_pbr', 'daylight_comp');
+
+    if (!this.isSoftwareRenderer) {
+      this.setupComposer();
+    }
+
+    AssetLibrary.preloadCoreAssets();
+    this.unsubAssets = AssetLibrary.onAssetsReady(() => {
+      const propCount = AssetLibrary.getLoadedPropCount();
+      if (propCount !== this.lastPropTemplateCount) {
+        this.lastPropTemplateCount = propCount;
+        this.activeMapHash = '';
+        if (this.renderer && this.isSoftwareRenderer) {
+          this.renderer.shadowMap.needsUpdate = true;
+        }
+      }
+      this.currentViewmodelKey = '';
+      for (const [id, r] of this.playerRigs) {
+        if (!r.isGlb) {
+          this.worldScene.remove(r.root);
+          this.playerRigs.delete(id);
+        }
+      }
+    });
+    this.unsubSky = onRealSkyEnvLoaded((env) => {
+      if (this.skyEnv) this.skyEnv.envMap = env;
+      this.worldScene.environment = this.isSoftwareRenderer ? null : env;
+      this.viewmodelScene.environment = env;
+      this.currentViewmodelKey = '';
+    });
+
     this.resize();
+  }
+
+  private setupComposer(): void {
+    if (!this.renderer) return;
+    const w = Math.max(1, this.canvas.clientWidth || window.innerWidth);
+    const h = Math.max(1, this.canvas.clientHeight || window.innerHeight);
+    try {
+      const target = new THREE.WebGLRenderTarget(w, h, {
+        type: THREE.HalfFloatType,
+        samples: 4,
+      });
+      const composer = new EffectComposer(this.renderer, target);
+      const worldPass = new RenderPass(this.worldScene, this.worldCamera);
+      const gtaoPass = new GTAOPass(this.worldScene, this.worldCamera, w, h);
+      gtaoPass.blendIntensity = 0.52;
+      gtaoPass.updateGtaoMaterial({ radius: 0.35 });
+      const vmPass = new RenderPass(this.viewmodelScene, this.viewmodelCamera);
+      vmPass.clear = false;
+      vmPass.clearDepth = true;
+      const bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.16, 0.35, 1.15);
+      const outputPass = new OutputPass();
+
+      composer.addPass(worldPass);
+      composer.addPass(gtaoPass);
+      composer.addPass(vmPass);
+      composer.addPass(bloomPass);
+      composer.addPass(outputPass);
+
+      this.composer = composer;
+      this.gtaoPass = gtaoPass;
+      this.vmRenderPass = vmPass;
+      this.bloomPass = bloomPass;
+    } catch {
+      this.composer = null;
+    }
   }
 
   resize(): void {
     if (!this.renderer) return;
     const w = Math.max(1, this.canvas.clientWidth || window.innerWidth);
     const h = Math.max(1, this.canvas.clientHeight || window.innerHeight);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2) * this.resolutionScale);
+    const pr = this.isSoftwareRenderer
+      ? 0.85
+      : Math.min(window.devicePixelRatio || 1, 2) * this.resolutionScale;
+    this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h, false);
     const aspect = w / h;
     this.worldCamera.aspect = aspect;
     this.worldCamera.updateProjectionMatrix();
     this.viewmodelCamera.aspect = aspect;
     this.viewmodelCamera.updateProjectionMatrix();
+    if (this.composer) {
+      this.composer.setSize(w, h);
+      this.gtaoPass?.setSize(w, h);
+      this.bloomPass?.setSize(w, h);
+    }
   }
 
   setGraphicsOptions(opts: { resolutionScale?: number; shadows?: boolean }): void {
@@ -193,56 +381,209 @@ export class FpsRenderer {
   }
 
   applyVisualPack(packId: string, lightingPreset = 'daylight_comp'): void {
+    if (this.skyEnv && this.activePackId === packId && this.activeLightingPreset === lightingPreset) {
+      return;
+    }
     this.activePackId = packId;
-    const def = getVisualPackDef(packId);
+    this.activeLightingPreset = lightingPreset;
+    this.activeMapHash = ''; // Force map geometry & decor rebuild cleanly
 
-    let sky = new THREE.Color(def.skyHex);
-    let sunMult = 1.0;
-    if (lightingPreset === 'dusk') {
-      sky = new THREE.Color('#271c28');
-      sunMult = 0.85;
-    } else if (lightingPreset === 'night_contrast') {
-      sky = new THREE.Color('#090d16');
-      sunMult = 0.72;
-    } else if (lightingPreset === 'overcast') {
-      sky = new THREE.Color('#232933');
-      sunMult = 0.92;
+    if (!this.renderer) return;
+
+    if (this.skyEnv) {
+      this.worldScene.remove(this.skyEnv.skyMesh);
+      this.skyEnv.dispose();
+      this.skyEnv = null;
     }
 
-    this.worldScene.background = sky;
-    this.worldScene.fog = new THREE.FogExp2(sky.getHex(), 0.0085);
-    this.ambientLight.intensity = def.ambientIntensity;
-    this.sunLight.intensity = def.sunIntensity * sunMult;
-    this.activeMapHash = ''; // Force map material rebuild cleanly on hot-switch
+    const skyEnv = buildProceduralSkyAndEnv(this.renderer, lightingPreset, packId);
+    this.skyEnv = skyEnv;
+    this.worldScene.add(skyEnv.skyMesh);
+    this.worldScene.background = new THREE.Color(skyEnv.skyColorHex);
+    this.worldScene.fog = new THREE.FogExp2(skyEnv.fogColorHex, skyEnv.fogDensity);
+    this.worldScene.environment = this.isSoftwareRenderer ? null : skyEnv.envMap;
+    this.viewmodelScene.environment = skyEnv.envMap;
+
+    const hemiBoost = this.isSoftwareRenderer ? 1.45 : 1.0;
+    const ambBoost = this.isSoftwareRenderer ? 1.35 : 1.0;
+    this.ambientLight.intensity = skyEnv.ambientIntensity * ambBoost;
+    this.hemiLight.color.set(skyEnv.hemiSkyHex);
+    this.hemiLight.groundColor.set(skyEnv.hemiGroundHex);
+    this.hemiLight.intensity = skyEnv.hemiIntensity * hemiBoost;
+
+    this.sunLight.color.set(skyEnv.sunColorHex);
+    this.sunLight.intensity = skyEnv.sunIntensity;
+    this.sunLight.position.copy(skyEnv.sunDirection).multiplyScalar(48);
   }
 
   syncWorld(world: IWorldQuery): void {
     const boxes = world.getRenderBoxes();
-    const mapHash = `${world.getMapId()}_${boxes.length}_${this.activePackId}`;
+    const mapHash = `${world.getMapId()}_${boxes.length}_${this.activePackId}_${this.activeLightingPreset}`;
 
     if (mapHash !== this.activeMapHash) {
       this.activeMapHash = mapHash;
+      if (this.renderer && this.isSoftwareRenderer) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
       this.clearGroup(this.worldGroup);
       this.worldBoxMeshes.clear();
       this.clearGroup(this.interactiveGroup);
+
+      if (this.decorHandle) {
+        this.decorGroup.remove(this.decorHandle.group);
+        this.decorHandle.dispose();
+        this.decorHandle = null;
+      }
+
+      const useRealModels =
+        this.activePackId !== 'whitebox_pro' && world.getMapId() === 'cargo_ship';
+      const containerTpl = useRealModels
+        ? AssetLibrary.getPropTemplateSync('cargo_container_closed')
+        : null;
+      const tunnelTpl = useRealModels
+        ? AssetLibrary.getPropTemplateSync('cargo_container_tunnel')
+        : null;
+      const envTpl = useRealModels ? AssetLibrary.getPropTemplateSync('cargo_ship_env') : null;
+      const aoMat = useRealModels ? createContactAoMaterial() : null;
+      let addedTunnel = false;
+
+      const addContactAo = (cx: number, minY: number, cz: number, w: number, d: number) => {
+        if (!aoMat || minY > 0.05) return;
+        const ao = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.85, d + 0.85), aoMat);
+        ao.rotation.x = -Math.PI / 2;
+        ao.position.set(cx, 0.011, cz);
+        this.worldGroup.add(ao);
+      };
+
+      const bindContainerMats = (root: THREE.Object3D, colorHint?: string) => {
+        const set = getContainerMaterialSet(colorHint, this.activePackId);
+        root.traverse((o) => {
+          if (!(o instanceof THREE.Mesh)) return;
+          o.castShadow = true;
+          o.receiveShadow = true;
+          const mats = Array.isArray(o.material) ? o.material : [o.material];
+          const mapped = mats.map((m) => {
+            const n = m?.name ?? '';
+            if (n.startsWith('container_side')) return set.side;
+            if (n.startsWith('container_roof')) return set.roof;
+            if (n.startsWith('container_frame')) return set.frame;
+            if (n.startsWith('container_doors')) return set.doors;
+            if (n.startsWith('container_hardware')) return set.hardware;
+            return m;
+          });
+          o.material = Array.isArray(o.material) ? mapped : mapped[0];
+        });
+      };
 
       for (const b of boxes) {
         const sx = Math.max(0.02, b.max.x - b.min.x);
         const sy = Math.max(0.02, b.max.y - b.min.y);
         const sz = Math.max(0.02, b.max.z - b.min.z);
+        const cx = (b.min.x + b.max.x) * 0.5;
+        const cy = (b.min.y + b.max.y) * 0.5;
+        const cz = (b.min.z + b.max.z) * 0.5;
+
+        if (useRealModels && envTpl && b.id.startsWith('ladder_rail_')) {
+          continue;
+        }
+
+        if (useRealModels && tunnelTpl && b.id.startsWith('west_tunnel_')) {
+          if (!addedTunnel) {
+            addedTunnel = true;
+            const tun = tunnelTpl.scene.clone(true);
+            bindContainerMats(tun, b.colorHint);
+            tun.position.set(-6.8, 0, 0);
+            this.worldGroup.add(tun);
+            addContactAo(-6.8, 0, 0, 3.6, 11.2);
+          }
+          continue;
+        }
+
+        const isClosedContainer =
+          useRealModels &&
+          containerTpl !== null &&
+          b.material === 'steel' &&
+          sy >= 2.2 &&
+          (sx >= 4.0 || sz >= 4.0) &&
+          !b.id.startsWith('bulkhead_') &&
+          !b.id.startsWith('bulwark_') &&
+          !b.id.startsWith('west_tunnel_');
+
+        if (isClosedContainer && containerTpl) {
+          const cont = containerTpl.scene.clone(true);
+          bindContainerMats(cont, b.colorHint);
+          if (sx > sz) {
+            cont.rotation.y = Math.PI / 2;
+            cont.scale.set(sz, sy, sx);
+          } else {
+            cont.scale.set(sx, sy, sz);
+          }
+          cont.position.set(cx, b.min.y, cz);
+          this.worldGroup.add(cont);
+          this.worldBoxMeshes.set(b.id, { obj: cont, elementId: b.elementId });
+          addContactAo(cx, b.min.y, cz, sx, sz);
+          continue;
+        }
+
+        if (useRealModels && b.material === 'wood') {
+          const aspect = Math.max(sx, sz) / Math.min(sx, sz);
+          const crateKey = aspect < 1.35 ? 'wooden_crate_01' : 'wooden_military_crate';
+          const crateTpl = AssetLibrary.getPropTemplateSync(crateKey);
+          if (crateTpl) {
+            const crate = crateTpl.scene.clone(true);
+            const lifted = new Map<THREE.Material, THREE.Material>();
+            crate.traverse((o) => {
+              if (!(o instanceof THREE.Mesh)) return;
+              const src = o.material;
+              if (!(src instanceof THREE.MeshStandardMaterial)) return;
+              let mat = lifted.get(src) as THREE.MeshStandardMaterial | undefined;
+              if (!mat) {
+                mat = src.clone();
+                mat.metalness = Math.min(mat.metalness, 0.08);
+                mat.color.setRGB(1.25, 1.18, 1.08);
+                mat.needsUpdate = true;
+                lifted.set(src, mat);
+              }
+              o.material = mat;
+            });
+            const scX = sx / crateTpl.size.x;
+            const scY = sy / crateTpl.size.y;
+            const scZ = sz / crateTpl.size.z;
+            crate.scale.set(scX, scY, scZ);
+            crate.position.set(
+              cx - crateTpl.centerOffset.x * scX,
+              b.min.y - crateTpl.minY * scY,
+              cz - crateTpl.centerOffset.z * scZ,
+            );
+            this.worldGroup.add(crate);
+            this.worldBoxMeshes.set(b.id, { obj: crate, elementId: b.elementId });
+            addContactAo(cx, b.min.y, cz, sx, sz);
+            continue;
+          }
+          const geo = new THREE.BoxGeometry(sx, sy, sz);
+          const mat = getCrateFaceMaterial(this.activePackId);
+          const mesh = new THREE.Mesh(geo, mat);
+          mesh.position.set(cx, cy, cz);
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          this.worldGroup.add(mesh);
+          this.worldBoxMeshes.set(b.id, { obj: mesh, elementId: b.elementId });
+          addContactAo(cx, b.min.y, cz, sx, sz);
+          continue;
+        }
+
         const geo = new THREE.BoxGeometry(sx, sy, sz);
-        applyWorldSpaceBoxUVs(geo, sx, sy, sz);
-        const mat = createWorldBoxMaterial(b.material, this.activePackId, b.colorHint);
+        applyBoxWorldUVs(geo, sx, sy, sz);
+        const mat =
+          this.activePackId === 'tactical_pbr' && b.id === 'deck_main'
+            ? getDeckMaterial(this.activePackId)
+            : getWorldPbrMaterial(b.material, this.activePackId, b.colorHint);
         const mesh = new THREE.Mesh(geo, mat);
-        mesh.position.set(
-          (b.min.x + b.max.x) * 0.5,
-          (b.min.y + b.max.y) * 0.5,
-          (b.min.z + b.max.z) * 0.5,
-        );
+        mesh.position.set(cx, cy, cz);
         mesh.castShadow = b.material !== 'glass' && b.min.y >= -0.05;
         mesh.receiveShadow = true;
         this.worldGroup.add(mesh);
-        this.worldBoxMeshes.set(b.id, { mesh, elementId: b.elementId });
+        this.worldBoxMeshes.set(b.id, { obj: mesh, elementId: b.elementId });
       }
 
       // Render jump pads
@@ -260,13 +601,27 @@ export class FpsRenderer {
           this.interactiveGroup.add(pad);
         }
       }
+
+      // Build map-specific environmental scenery (Cargo Ship hull, bridge, cranes, animated ocean)
+      const sunDir = this.skyEnv?.sunDirection ?? new THREE.Vector3(0.46, 0.62, 0.48).normalize();
+      const fogHex = this.skyEnv?.fogColorHex ?? '#c3d9ea';
+      const sunHex = this.skyEnv?.sunColorHex ?? '#fff5e0';
+      this.decorHandle = buildMapDecor(
+        world,
+        this.activePackId,
+        this.activeLightingPreset,
+        sunDir,
+        fogHex,
+        sunHex,
+      );
+      this.decorGroup.add(this.decorHandle.group);
     }
 
     // Update destructible / dematerialized visibility every frame
     for (const b of boxes) {
       const entry = this.worldBoxMeshes.get(b.id);
       if (entry) {
-        entry.mesh.visible = !b.destroyed && !b.dematerialized;
+        entry.obj.visible = !b.destroyed && !b.dematerialized;
       }
     }
   }
@@ -274,23 +629,70 @@ export class FpsRenderer {
   triggerShotEffects(events: SimEvent[], localPlayerId: number | null): void {
     for (const ev of events) {
       if (ev.type === 'shot') {
-        this.spawnTracer(ev.origin, ev.endPoint, ev.wallbang ? 0xf97316 : 0xfef08a);
-        if (ev.playerId === localPlayerId) {
-          this.viewmodelKick = Math.min(0.06, this.viewmodelKick + 0.032);
+        const isZeus = ev.weaponId === 'cs2_zeus';
+        if (isZeus) {
+          this.vfx?.spawnZeusArc(ev.origin, ev.endPoint);
+        } else {
+          this.spawnTracer(ev.origin, ev.endPoint, ev.wallbang ? 0xf97316 : 0xfef08a);
         }
+
+        if (ev.playerId === localPlayerId) {
+          if (!ev.silenced && !isZeus) {
+            this.vfx?.trigger1PMuzzleFlash();
+          }
+          if (ev.weaponId !== 'cs2_knife' && !isZeus) {
+            const pInfo = this.lastPlayerInfo.get(ev.playerId);
+            this.vfx?.spawnBrassShell(ev.origin, pInfo?.yaw ?? 0);
+          }
+        } else {
+          const shooterRig = this.playerRigs.get(ev.playerId);
+          if (shooterRig && !ev.silenced && !isZeus) {
+            shooterRig.muzzleFlashTimer = 0.045;
+          }
+        }
+
         if (ev.impactMaterial) {
+          const dx = ev.origin.x - ev.endPoint.x;
+          const dy = ev.origin.y - ev.endPoint.y;
+          const dz = ev.origin.z - ev.endPoint.z;
+          const len = Math.max(0.001, Math.hypot(dx, dy, dz));
+          const fallbackN = { x: dx / len, y: dy / len, z: dz / len };
+          const n = ev.impactNormal ?? fallbackN;
+          this.vfx?.spawnImpactDecal(ev.endPoint, n, ev.impactMaterial);
           this.spawnDebrisBurst(ev.endPoint, ev.impactMaterial === 'glass' ? 0x7dd3fc : 0xfbbf24, 4);
         }
       } else if (ev.type === 'wall_break') {
         this.spawnDebrisBurst(
           ev.pos,
           ev.material === 'glass' ? 0x93c5fd : 0xb45309,
-          14,
+          16,
         );
       } else if (ev.type === 'hit') {
         this.spawnDebrisBurst(ev.point, 0xef4444, 5);
+        const shooterInfo = this.lastPlayerInfo.get(ev.attackerId);
+        if (shooterInfo) {
+          const dx = ev.point.x - shooterInfo.pos.x;
+          const dz = ev.point.z - shooterInfo.pos.z;
+          const l = Math.max(0.001, Math.hypot(dx, dz));
+          this.lastHitImpulseByVictim.set(ev.victimId, { x: dx / l, y: 0, z: dz / l });
+        }
       } else if (ev.type === 'he_detonate') {
-        this.spawnDebrisBurst(ev.pos, 0xf97316, 18);
+        this.spawnDebrisBurst(ev.pos, 0xf97316, 20);
+      } else if (ev.type === 'round_start') {
+        this.vfx?.clearAll(this.worldScene);
+        this.ragdollPool.clear(this.worldScene);
+      } else if (ev.type === 'kill') {
+        const info = this.lastPlayerInfo.get(ev.victimId);
+        if (info && ev.victimId !== localPlayerId) {
+          this.ragdollPool.spawnDeathCollapse(
+            this.worldScene,
+            info.team,
+            info.pos,
+            info.yaw,
+            info.weaponId,
+            this.lastHitImpulseByVictim.get(ev.victimId),
+          );
+        }
       }
     }
   }
@@ -298,16 +700,15 @@ export class FpsRenderer {
   private spawnTracer(origin: Vec3, end: Vec3, colorHex: number): void {
     const slot = this.tracerPool.find((t) => t.life <= 0) ?? this.tracerPool[0];
     const posAttr = slot.line.geometry.attributes.position as THREE.BufferAttribute;
-    // Offset slightly down/forward near muzzle if long distance
     posAttr.setXYZ(0, origin.x, origin.y - 0.05, origin.z);
     posAttr.setXYZ(1, end.x, end.y, end.z);
     posAttr.needsUpdate = true;
     const mat = slot.line.material as THREE.LineBasicMaterial;
     mat.color.setHex(colorHex);
-    mat.opacity = 0.85;
+    mat.opacity = 0.88;
     slot.line.visible = true;
-    slot.life = 0.09;
-    slot.maxLife = 0.09;
+    slot.life = 0.085;
+    slot.maxLife = 0.085;
   }
 
   private spawnDebrisBurst(pos: Vec3, colorHex: number, count: number): void {
@@ -350,6 +751,7 @@ export class FpsRenderer {
       viewmodelReloading: boolean;
       aimPunchPitchDeg: number;
       aimPunchYawDeg: number;
+      viewmodelAnim?: ViewmodelAnimInput;
     };
     recentReplayEvents?: SimEvent[];
   }): void {
@@ -357,6 +759,8 @@ export class FpsRenderer {
     const { dt, world, ruleset, players, grenades, smokes, fires, cameraPose } = opts;
 
     this.syncWorld(world);
+    this.decorHandle?.update(dt);
+    this.ragdollPool.update(this.worldScene, dt);
 
     // Update transient pools
     for (const t of this.tracerPool) {
@@ -365,7 +769,7 @@ export class FpsRenderer {
         if (t.life <= 0) {
           t.line.visible = false;
         } else {
-          (t.line.material as THREE.LineBasicMaterial).opacity = (t.life / t.maxLife) * 0.85;
+          (t.line.material as THREE.LineBasicMaterial).opacity = (t.life / t.maxLife) * 0.88;
         }
       }
     }
@@ -388,9 +792,19 @@ export class FpsRenderer {
 
     for (const p of players) {
       activeIds.add(p.id);
+      this.lastPlayerInfo.set(p.id, {
+        pos: { ...p.pos },
+        yaw: p.yaw,
+        team: p.team,
+        weaponId: p.weaponId,
+        alive: p.alive,
+      });
+
       let rig = this.playerRigs.get(p.id);
-      if (!rig) {
-        rig = createCharacterRig(p.team);
+      const glbReady = AssetLibrary.getBotTemplateSync(p.id) !== null;
+      if (!rig || rig.team !== p.team || (!rig.isGlb && glbReady)) {
+        if (rig) this.worldScene.remove(rig.root);
+        rig = createCharacterRigV2(p.team, p.id, !this.isSoftwareRenderer);
         this.worldScene.add(rig.root);
         this.playerRigs.set(p.id, rig);
       }
@@ -399,29 +813,19 @@ export class FpsRenderer {
       rig.root.visible = p.alive && !hideSelf;
       if (!p.alive) continue;
 
-      const liftY = p.stance === 'air_crouching' ? 0.457 : 0;
-      rig.root.position.set(p.pos.x, p.pos.y + liftY, p.pos.z);
-      rig.root.rotation.y = p.yaw;
-      rig.bodyGroup.scale.y = p.stance === 'standing' ? 1.0 : 0.74;
-      rig.headMesh.rotation.x = p.pitch * 0.6;
-      rig.xrayGroup.visible = this.xrayEnabled && !hideSelf;
-
-      // Leg stride animation
-      const spd = lengthXZ(p.vel);
-      if (spd > 0.4) {
-        const stride = Math.sin(performance.now() * 0.012 * clamp(spd / 5, 0.5, 1.5)) * 0.45;
-        rig.leftLeg.rotation.x = stride;
-        rig.rightLeg.rotation.x = -stride;
-      } else {
-        rig.leftLeg.rotation.x = 0;
-        rig.rightLeg.rotation.x = 0;
-      }
-
-      if (rig.currentWeaponId !== p.weaponId) {
-        this.clearGroup(rig.weaponMount);
-        rig.weaponMount.add(buildWeaponMesh(p.weaponId, false));
-        rig.currentWeaponId = p.weaponId;
-      }
+      updateCharacterRigV2(rig, {
+        pos: p.pos,
+        vel: p.vel,
+        yaw: p.yaw,
+        pitch: p.pitch,
+        stance: p.stance,
+        weaponId: p.weaponId,
+        reloading: p.reloadRemaining > 0,
+        silencerDetached: p.silencerDetached,
+        dt,
+        xrayEnabled: this.xrayEnabled,
+        hideSelf,
+      });
 
       // Hitbox Debug wireframe overlay (Replay Theater)
       if (this.hitboxDebugEnabled && !hideSelf) {
@@ -464,7 +868,7 @@ export class FpsRenderer {
       }
     }
 
-    // Update Grenades
+    // Update Airborne Grenades
     const activeGIds = new Set<number>();
     for (const g of grenades) {
       activeGIds.add(g.id);
@@ -476,87 +880,24 @@ export class FpsRenderer {
             : g.kind === 'smoke'
               ? 0x9ca3af
               : g.kind === 'hegrenade'
-                ? 0x65a30d
-                : 0xf59e0b;
+                ? 0x4d7c0f
+                : 0xf97316;
         m = new THREE.Mesh(
-          new THREE.SphereGeometry(0.11, 10, 8),
-          new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.25 }),
+          new THREE.CylinderGeometry(0.055, 0.055, 0.14, 10),
+          new THREE.MeshStandardMaterial({ color: col, roughness: 0.45, metalness: 0.5 }),
         );
+        m.castShadow = true;
         this.worldScene.add(m);
         this.grenadeMeshes.set(g.id, m);
       }
       m.position.set(g.pos.x, g.pos.y, g.pos.z);
+      m.rotation.x += dt * 9;
+      m.rotation.z += dt * 7;
     }
     for (const [id, m] of this.grenadeMeshes) {
       if (!activeGIds.has(id)) {
         this.worldScene.remove(m);
         this.grenadeMeshes.delete(id);
-      }
-    }
-
-    // Update Smoke Volumes
-    const activeSmIds = new Set<number>();
-    for (const sm of smokes) {
-      activeSmIds.add(sm.id);
-      let m = this.smokeMeshes.get(sm.id);
-      if (!m) {
-        m = new THREE.Mesh(
-          new THREE.IcosahedronGeometry(sm.radius, 2),
-          new THREE.MeshStandardMaterial({
-            color: 0xd1d5db,
-            roughness: 0.95,
-            transparent: true,
-            opacity: 0.88,
-            depthWrite: false,
-          }),
-        );
-        this.worldScene.add(m);
-        this.smokeMeshes.set(sm.id, m);
-      }
-      m.position.set(sm.center.x, sm.center.y + 1.0, sm.center.z);
-      const mat = m.material as THREE.MeshStandardMaterial;
-      const fade = sm.remainingSec < 2.0 ? sm.remainingSec / 2.0 : 1.0;
-      const holeShrink = sm.carvedHoles.length > 0 ? 0.82 : 1.0;
-      const heCleared = sm.heClearedUntilTick > 0 ? 0.25 : 1.0;
-      mat.opacity = 0.88 * fade * holeShrink * heCleared;
-      m.rotation.y += dt * 0.25;
-    }
-    for (const [id, m] of this.smokeMeshes) {
-      if (!activeSmIds.has(id)) {
-        this.worldScene.remove(m);
-        this.smokeMeshes.delete(id);
-      }
-    }
-
-    // Update Fire Zones
-    const activeFIds = new Set<number>();
-    for (const f of fires) {
-      activeFIds.add(f.id);
-      let fg = this.fireMeshes.get(f.id);
-      if (!fg) {
-        fg = new THREE.Group();
-        const disc = new THREE.Mesh(
-          new THREE.CylinderGeometry(f.radius, f.radius, 0.08, 20),
-          new THREE.MeshBasicMaterial({
-            color: 0xf97316,
-            transparent: true,
-            opacity: 0.65,
-          }),
-        );
-        const light = new THREE.PointLight(0xf97316, 4.5, f.radius * 2.5);
-        light.position.y = 0.8;
-        fg.add(disc, light);
-        this.worldScene.add(fg);
-        this.fireMeshes.set(f.id, fg);
-      }
-      fg.position.set(f.center.x, f.center.y + 0.04, f.center.z);
-      const pulse = 0.92 + Math.sin(performance.now() * 0.025 + f.id) * 0.08;
-      fg.scale.set(pulse, 1, pulse);
-    }
-    for (const [id, fg] of this.fireMeshes) {
-      if (!activeFIds.has(id)) {
-        this.worldScene.remove(fg);
-        this.fireMeshes.delete(id);
       }
     }
 
@@ -598,54 +939,148 @@ export class FpsRenderer {
     );
     this.worldCamera.rotation.z = cameraPose.rollDeg * DEG_TO_RAD;
 
-    // Update Viewmodel Pass
+    // Update 1P Viewmodel Pass with Full CS2 Animation State Machine
     this.viewmodelPivot.visible = cameraPose.showViewmodel;
+    let fpMuzzleWorldPos: THREE.Vector3 | null = null;
+
     if (cameraPose.showViewmodel) {
-      if (this.currentViewmodelWeaponId !== cameraPose.viewmodelWeaponId) {
-        if (this.viewmodelMesh) this.viewmodelPivot.remove(this.viewmodelMesh);
-        this.viewmodelMesh = buildWeaponMesh(cameraPose.viewmodelWeaponId, true);
-        this.viewmodelPivot.add(this.viewmodelMesh);
-        this.currentViewmodelWeaponId = cameraPose.viewmodelWeaponId;
+      const localTeam =
+        cameraPose.viewmodelAnim?.team ??
+        players.find((p) => p.id === cameraPose.hidePlayerId)?.team ??
+        'T';
+      const vmKey = `${cameraPose.viewmodelWeaponId}_${localTeam}`;
+      const vmGlbReady = AssetLibrary.getWeaponGlbSync(cameraPose.viewmodelWeaponId) !== null;
+      if (
+        this.currentViewmodelKey !== vmKey ||
+        !this.viewmodelRig ||
+        (!this.viewmodelRig.isGlb && vmGlbReady)
+      ) {
+        if (this.viewmodelRig) this.viewmodelPivot.remove(this.viewmodelRig.root);
+        this.viewmodelRig = buildWeaponRig(
+          cameraPose.viewmodelWeaponId,
+          true,
+          localTeam,
+          this.skyEnv?.envMap ?? null,
+        );
+        this.viewmodelPivot.add(this.viewmodelRig.root);
+        this.currentViewmodelKey = vmKey;
+        this.vmAnimator.onWeaponChanged(
+          this.viewmodelRig,
+          cameraPose.viewmodelWeaponId,
+          cameraPose.viewmodelAnim?.silencerDetached ?? false,
+        );
       }
 
-      this.viewmodelKick = Math.max(0, this.viewmodelKick - dt * 0.28);
-      if (cameraPose.viewmodelSpeed > 0.4) {
-        this.bobPhase += dt * clamp(cameraPose.viewmodelSpeed * 2.1, 3, 14);
+      // Sync viewmodel lighting & HDR reflections to world camera orientation
+      this._vmInvQ.copy(this.worldCamera.quaternion).invert();
+      const sunDir = this.skyEnv?.sunDirection;
+      if (sunDir) {
+        this._vmSunVec.copy(sunDir).applyQuaternion(this._vmInvQ).multiplyScalar(5);
+        this.vmKeyLight.position.copy(this._vmSunVec);
       }
-      const bobX = Math.cos(this.bobPhase * 0.5) * 0.01 * clamp(cameraPose.viewmodelSpeed / 6, 0, 1);
-      const bobY = Math.abs(Math.sin(this.bobPhase)) * -0.012 * clamp(cameraPose.viewmodelSpeed / 6, 0, 1);
-      const reloadDip = cameraPose.viewmodelReloading ? -0.14 : 0;
+      this.viewmodelScene.environmentRotation.setFromQuaternion(this._vmInvQ);
 
-      this.viewmodelPivot.position.set(0.2 + bobX, -0.19 + bobY + reloadDip, -0.34 + this.viewmodelKick);
-      this.viewmodelPivot.rotation.x =
-        (cameraPose.viewmodelReloading ? -0.45 : 0) + this.viewmodelKick * 2.2;
+      const animState: ViewmodelAnimInput = cameraPose.viewmodelAnim ?? {
+        weaponId: cameraPose.viewmodelWeaponId,
+        team: localTeam,
+        speed: cameraPose.viewmodelSpeed,
+        onGround: true,
+        velY: 0,
+        stance: 'standing',
+        aimDeltaX: 0,
+        aimDeltaY: 0,
+        reloading: cameraPose.viewmodelReloading,
+        reloadRemaining: cameraPose.viewmodelReloading ? 1.0 : 0,
+        reloadTotal: 2.0,
+        deployRemaining: 0,
+        deployTotal: 1.0,
+        inspectRemaining: 0,
+        silencerDetached: false,
+        meleeSwingCount: 0,
+        lastMeleeHeavy: false,
+        grenadePinPulled: false,
+        grenadeThrowAnim: 0,
+        shotCount: 0,
+      };
+
+      this.vmAnimator.update(this.viewmodelPivot, this.viewmodelRig, animState, dt);
+      this.viewmodelPivot.updateMatrixWorld(true);
+      fpMuzzleWorldPos = new THREE.Vector3();
+      this.viewmodelRig.muzzleAnchor.getWorldPosition(fpMuzzleWorldPos);
     }
 
-    // Dual-Pass Render!
-    this.renderer.clear();
-    this.renderer.render(this.worldScene, this.worldCamera);
-    if (cameraPose.showViewmodel) {
-      this.renderer.clearDepth();
-      this.renderer.render(this.viewmodelScene, this.viewmodelCamera);
+    this.vfx?.update(this.worldScene, smokes, fires, fpMuzzleWorldPos, dt);
+
+    if (this.isSoftwareRenderer && this.shadowsEnabled) {
+      if (this.shadowFrameCounter === 0 || this.shadowFrameCounter % 8 === 0) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+      this.shadowFrameCounter++;
     }
+
+    if (this.composer && !this.isSoftwareRenderer) {
+      if (this.vmRenderPass) {
+        this.vmRenderPass.enabled = cameraPose.showViewmodel;
+      }
+      const renderT0 = performance.now();
+      this.composer.render(dt);
+      const elapsed = performance.now() - renderT0;
+      if (elapsed > 55) {
+        this.slowComposerFrames++;
+        if (this.slowComposerFrames >= 3) {
+          this.isSoftwareRenderer = true;
+          this.worldScene.environment = null;
+          this.renderer.shadowMap.autoUpdate = false;
+          this.composer.dispose();
+          this.composer = null;
+          this.gtaoPass = null;
+          this.bloomPass = null;
+          this.vmRenderPass = null;
+        }
+      } else {
+        this.slowComposerFrames = 0;
+      }
+    } else {
+      this.renderer.clear();
+      this.renderer.render(this.worldScene, this.worldCamera);
+      if (cameraPose.showViewmodel) {
+        this.renderer.clearDepth();
+        this.renderer.render(this.viewmodelScene, this.viewmodelCamera);
+      }
+    }
+  }
+
+  isSoftwareWebGL(): boolean {
+    return this.isSoftwareRenderer;
+  }
+
+  flushSoftwareGpu(): number {
+    if (!this.isSoftwareRenderer || !this.renderer) return 0;
+    const t0 = performance.now();
+    this.renderer.getContext().finish();
+    const gpuMs = performance.now() - t0;
+    this.canvas.dataset.gpuMs = String(Math.round(gpuMs));
+    this.canvas.dataset.tris = String(this.renderer.info.render.triangles);
+    this.canvas.dataset.calls = String(this.renderer.info.render.calls);
+    return gpuMs;
   }
 
   private clearGroup(group: THREE.Group): void {
     while (group.children.length > 0) {
       const ch = group.children[group.children.length - 1];
       group.remove(ch);
-      if (ch instanceof THREE.Mesh || ch instanceof THREE.Line) {
-        ch.geometry.dispose();
-        if (Array.isArray(ch.material)) {
-          ch.material.forEach((m) => m.dispose());
-        } else {
-          ch.material.dispose();
-        }
-      }
     }
   }
 
   dispose(): void {
+    this.unsubAssets?.();
+    this.unsubAssets = null;
+    this.unsubSky?.();
+    this.unsubSky = null;
+    this.decorHandle?.dispose();
+    this.skyEnv?.dispose();
+    this.composer?.dispose();
+    this.composer = null;
     if (this.renderer) {
       this.renderer.dispose();
       this.renderer = null;

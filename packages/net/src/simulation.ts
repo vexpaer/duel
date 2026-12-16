@@ -240,6 +240,9 @@ export class MatchSimulation {
       grenades: isFree
         ? { flashbang: 1, smoke: 1, hegrenade: 1, molotov: 1 }
         : { flashbang: 0, smoke: 0, hegrenade: 0, molotov: 0 },
+      grenadePinPulled: false,
+      grenadePullTime: 0,
+      grenadeThrowAnim: 0,
 
       kills: 0,
       deaths: 0,
@@ -516,6 +519,9 @@ export class MatchSimulation {
             this.respawnTimers.set(p.id, left);
           }
         }
+        p.grenadePinPulled = false;
+        p.grenadePullTime = 0;
+        p.grenadeThrowAnim = 0;
         continue;
       }
 
@@ -527,9 +533,12 @@ export class MatchSimulation {
         }
       }
 
-      // Jump pad cooldown
+      // Jump pad & throw animation timers
       const padCd = this.jumpPadCooldowns.get(p.id) ?? 0;
       if (padCd > 0) this.jumpPadCooldowns.set(p.id, Math.max(0, padCd - dt));
+      if (p.grenadeThrowAnim > 0) {
+        p.grenadeThrowAnim = Math.max(0, p.grenadeThrowAnim - dt);
+      }
 
       let cmd: UserCmd;
       if (p.isBot) {
@@ -668,7 +677,9 @@ export class MatchSimulation {
         if (p.activeSlot >= 3) {
           // Handle slot switching back from grenade or throwing grenade
           if (cmd.weaponSlot !== 255 && cmd.weaponSlot !== p.activeSlot) {
-            stepWeaponRuntime({
+            p.grenadePinPulled = false;
+            p.grenadePullTime = 0;
+            const wOut = stepWeaponRuntime({
               player: p,
               allPlayers: this.state.players,
               cmd,
@@ -687,6 +698,7 @@ export class MatchSimulation {
                 return m;
               },
             });
+            events.push(...wOut.events);
           } else {
             const thrown = tryThrowHeldGrenade(
               p,
@@ -723,6 +735,9 @@ export class MatchSimulation {
           });
           events.push(...wOut.events);
         }
+      } else {
+        p.grenadePinPulled = false;
+        p.grenadePullTime = 0;
       }
       this.prevButtonsByPlayer.set(p.id, cmd.buttons);
     }
@@ -1093,6 +1108,9 @@ export class MatchSimulation {
     p.aimPunchPitchDeg = 0;
     p.aimPunchYawDeg = 0;
     p.isSliding = false;
+    p.grenadePinPulled = false;
+    p.grenadePullTime = 0;
+    p.grenadeThrowAnim = 0;
     p.isWallrunning = false;
   }
 
@@ -1193,6 +1211,15 @@ export class MatchSimulation {
           aimPunchPitchDeg: p.aimPunchPitchDeg,
           aimPunchYawDeg: p.aimPunchYawDeg,
           inaccuracyTotal: spreadRad,
+          deployRemaining: activeRt ? activeRt.deployRemaining : 0,
+          deployTotal: activeRt ? activeRt.deployTotal : 0,
+          reloadTotal: activeRt ? activeRt.reloadTotal : 0,
+          inspectRemaining: activeRt ? activeRt.inspectRemaining : 0,
+          silencerDetached: activeRt ? activeRt.silencerDetached : false,
+          meleeSwingCount: activeRt ? activeRt.meleeSwingCount : 0,
+          lastMeleeHeavy: activeRt ? activeRt.lastMeleeHeavy : false,
+          grenadePinPulled: p.grenadePinPulled,
+          grenadeThrowAnim: p.grenadeThrowAnim,
         };
       });
 

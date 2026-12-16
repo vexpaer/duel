@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MapDocument } from '@duel/core';
+import { MAP_CARGO_SHIP } from '../../presets/src/maps/cargoShip';
 import { ChunkedWorld } from '../src/index';
 
 function buildTestMap(): MapDocument {
@@ -144,5 +145,23 @@ describe('@duel/world ChunkedWorld', () => {
     const restored = world.raycast({ x: 0, y: 1.2, z: -8 }, { x: 0, y: 0, z: -1 }, 10);
     expect(restored.hit).toBe(true);
     expect(restored.elementId).toBe(101);
+  });
+
+  it('validates Cargo Ship (运输船) deck, spawns, buy zones, ladders, and destructibles', () => {
+    const world = new ChunkedWorld(MAP_CARGO_SHIP);
+    expect(world.getSemanticZones('spawn_t').length).toBeGreaterThanOrEqual(5);
+    expect(world.getSemanticZones('spawn_ct').length).toBeGreaterThanOrEqual(5);
+    expect(world.getSemanticZones('buy_zone_t').length).toBeGreaterThanOrEqual(1);
+    expect(world.getSemanticZones('buy_zone_ct').length).toBeGreaterThanOrEqual(1);
+    expect(world.getSemanticZones('ladder').length).toBeGreaterThanOrEqual(3);
+
+    // Main ship deck floor raycast hits steel/metal deck at y = 0 (open T spawn deck)
+    const deckHit = world.raycast({ x: 0, y: 5, z: 22 }, { x: 0, y: -1, z: 0 }, 10);
+    expect(deckHit.hit).toBe(true);
+    expect(deckHit.point.y).toBeCloseTo(0, 2);
+
+    // Catwalk glass panel breaks cleanly
+    const glassMut = world.applyDamageToElement(1, 80, { x: 1, y: 0, z: 0 }, 5);
+    expect(glassMut?.kind).toBe('DESTROY_CELL');
   });
 });

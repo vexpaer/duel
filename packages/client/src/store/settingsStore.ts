@@ -53,7 +53,7 @@ export interface ClientSettings {
   keybinds: KeybindsConfig;
 }
 
-const STORAGE_KEY = 'duel_client_settings_v1';
+const STORAGE_KEY = 'duel_client_settings_v2';
 
 // Degrees turned per raw mouse count in each game at sensitivity = 1.0
 export const GAME_YAW_DEG_PER_COUNT: Record<SensGame, number> = {
@@ -91,7 +91,7 @@ export const DEFAULT_SETTINGS: ClientSettings = {
   visualPackOverride: 'room_default',
   resolutionScale: 1.0,
   shadows: true,
-  showMovementHud: true,
+  showMovementHud: false,
   masterVolume: 0.7,
   sfxVolume: 0.85,
   footstepVolume: 1.0,

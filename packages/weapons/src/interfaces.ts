@@ -43,6 +43,8 @@ export interface IBallisticsModule {
     | 'swept_arc_melee';
   maxRangeMeters: number;
   penetrationPower: number;
+  pelletCount?: number;
+  pelletSpreadRad?: number;
   projectileSpeed?: number;
   projectileGravity?: number;
   rayRadius?: number;

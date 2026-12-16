@@ -116,15 +116,21 @@ export function stepWeaponRuntime(ctx: WeaponStepContext): WeaponStepOutput {
       const curRt = getActiveWeaponRuntime(p);
       if (curRt) {
         curRt.reloadRemaining = 0;
+        curRt.reloadTotal = 0;
         curRt.scopeLevel = 0;
         curRt.burstRemaining = 0;
       }
+      p.grenadePinPulled = false;
+      p.grenadePullTime = 0;
       p.previousSlot = p.activeSlot;
       p.activeSlot = cmd.weaponSlot;
       const nextRt = getActiveWeaponRuntime(p);
       if (nextRt) {
         const def = getEffectiveWeaponDef(nextRt.weaponId, ruleset);
-        nextRt.deployRemaining = def.deployTimeSec / ruleset.arsenal.gunplay.switchSpeedScale;
+        const depTime = def.deployTimeSec / ruleset.arsenal.gunplay.switchSpeedScale;
+        nextRt.deployRemaining = depTime;
+        nextRt.deployTotal = depTime;
+        events.push({ type: 'weapon_deploy', tick: ctx.tick, playerId: p.id, weaponId: def.id });
       }
       switchedSlot = true;
     }
@@ -148,14 +154,6 @@ export function stepWeaponRuntime(ctx: WeaponStepContext): WeaponStepOutput {
     wDef.spread.onTick(w, p, dt);
   }
 
-  // Complete active reload
-  if (runtime.reloadRemaining > 0) {
-    runtime.reloadRemaining = Math.max(0, runtime.reloadRemaining - dt);
-    if (runtime.reloadRemaining === 0) {
-      finishReload(runtime, def, ruleset);
-    }
-  }
-
   const fireHeld = hasButton(cmd, BUTTON.FIRE);
   const firePressed = fireHeld && (prevButtons & BUTTON.FIRE) === 0;
   const altHeld = hasButton(cmd, BUTTON.ALT_FIRE);
@@ -163,14 +161,49 @@ export function stepWeaponRuntime(ctx: WeaponStepContext): WeaponStepOutput {
   const reloadPressed = hasButton(cmd, BUTTON.RELOAD) && (prevButtons & BUTTON.RELOAD) === 0;
   const inspectPressed = hasButton(cmd, BUTTON.INSPECT) && (prevButtons & BUTTON.INSPECT) === 0;
 
+  const ammoMode = ruleset.arsenal.gunplay.ammoMode;
+
+  // Allow interrupting single_shell shotgun reload by pressing fire (CS2 authentic mechanic!)
+  if (
+    def.reload.kind === 'single_shell' &&
+    runtime.reloadRemaining > 0 &&
+    firePressed &&
+    runtime.magAmmo > 0
+  ) {
+    runtime.reloadRemaining = 0;
+    runtime.reloadTotal = 0;
+  }
+
+  // Complete active reload (magazine vs shell-by-shell)
+  if (runtime.reloadRemaining > 0) {
+    runtime.reloadRemaining = Math.max(0, runtime.reloadRemaining - dt);
+    if (runtime.reloadRemaining === 0) {
+      if (def.reload.kind === 'single_shell') {
+        insertSingleShell(runtime, def, ruleset);
+        events.push({ type: 'shell_insert', tick: ctx.tick, playerId: p.id, weaponId: def.id });
+        const hasMoreReserve =
+          ammoMode === 'infinite_reserve' || runtime.reserveAmmo > 0;
+        if (runtime.magAmmo < def.reload.magazineSize && hasMoreReserve) {
+          const shellSec = def.reload.reloadTimeSec / ruleset.arsenal.gunplay.reloadSpeedScale;
+          runtime.reloadRemaining = shellSec;
+          runtime.reloadTotal = shellSec;
+        } else {
+          runtime.reloadTotal = 0;
+        }
+      } else {
+        finishReload(runtime, def, ruleset);
+        runtime.reloadTotal = 0;
+      }
+    }
+  }
+
   if (inspectPressed && runtime.reloadRemaining === 0 && runtime.scopeLevel === 0) {
     runtime.inspectRemaining = 1.6;
   }
 
   // Start reload manually or on empty trigger
-  const ammoMode = ruleset.arsenal.gunplay.ammoMode;
   const needsReload =
-    def.reload.kind === 'magazine' &&
+    def.reload.kind !== 'infinite_no_reload' &&
     ammoMode !== 'bottomless_mag' &&
     runtime.magAmmo < def.reload.magazineSize &&
     (ammoMode === 'infinite_reserve' || runtime.reserveAmmo > 0);
@@ -178,32 +211,49 @@ export function stepWeaponRuntime(ctx: WeaponStepContext): WeaponStepOutput {
   if (
     runtime.deployRemaining === 0 &&
     runtime.reloadRemaining === 0 &&
-    (reloadPressed || (firePressed && runtime.magAmmo === 0 && def.reload.kind === 'magazine')) &&
+    (reloadPressed || (firePressed && runtime.magAmmo === 0)) &&
     needsReload
   ) {
-    runtime.reloadRemaining = def.reload.reloadTimeSec / ruleset.arsenal.gunplay.reloadSpeedScale;
+    const reloadSec = def.reload.reloadTimeSec / ruleset.arsenal.gunplay.reloadSpeedScale;
+    runtime.reloadRemaining = reloadSec;
+    runtime.reloadTotal = reloadSec;
     runtime.scopeLevel = 0;
     runtime.burstRemaining = 0;
+    runtime.inspectRemaining = 0;
     events.push({ type: 'reload', tick: ctx.tick, playerId: p.id, weaponId: def.id });
     return { events, switchedSlot };
   }
 
-  // Alt-fire handling (Scope, Burst Toggle, Knife Heavy Stab)
+  // Alt-fire handling (Scope, ADS Zoom, Burst Toggle, Silencer Toggle, Knife Heavy Stab)
   if (altPressed && runtime.deployRemaining === 0 && runtime.reloadRemaining === 0) {
-    if (def.altFire.kind === 'dual_scope' && def.altFire.scopeFovLevels) {
+    if (
+      (def.altFire.kind === 'dual_scope' || def.altFire.kind === 'ads_zoom') &&
+      def.altFire.scopeFovLevels
+    ) {
       const levels = def.altFire.scopeFovLevels.length;
       if (runtime.fireCooldown <= 0.05) {
         runtime.scopeLevel = (runtime.scopeLevel + 1) % (levels + 1);
       }
     } else if (def.altFire.kind === 'burst_toggle') {
       runtime.burstModeEnabled = !runtime.burstModeEnabled;
+    } else if (def.altFire.kind === 'silencer_toggle') {
+      runtime.silencerDetached = !runtime.silencerDetached;
+      runtime.fireCooldown = Math.max(runtime.fireCooldown, 0.75);
+      events.push({
+        type: 'silencer_toggle',
+        tick: ctx.tick,
+        playerId: p.id,
+        weaponId: def.id,
+        detached: runtime.silencerDetached,
+      });
+      return { events, switchedSlot };
     } else if (def.altFire.kind === 'heavy_stab' && runtime.fireCooldown === 0) {
       executeKnifeSwing(ctx, def, runtime, true, events);
       return { events, switchedSlot };
     }
   }
 
-  // Glock 3-round burst queue processing
+  // Glock / FAMAS 3-round burst queue processing
   if (runtime.burstRemaining > 0) {
     runtime.burstTimer -= dt;
     if (runtime.burstTimer <= 0 && runtime.magAmmo > 0) {
@@ -214,7 +264,7 @@ export function stepWeaponRuntime(ctx: WeaponStepContext): WeaponStepOutput {
     return { events, switchedSlot };
   }
 
-  // Primary fire
+  // Primary fire gates
   if (runtime.deployRemaining > 0 || runtime.reloadRemaining > 0 || runtime.fireCooldown > 0) {
     return { events, switchedSlot };
   }
@@ -226,18 +276,16 @@ export function stepWeaponRuntime(ctx: WeaponStepContext): WeaponStepOutput {
     return { events, switchedSlot };
   }
 
-  const wantsShoot =
-    def.trigger.kind === 'full_auto'
-      ? fireHeld
-      : firePressed;
-
+  const wantsShoot = def.trigger.kind === 'full_auto' ? fireHeld : firePressed;
   if (!wantsShoot) return { events, switchedSlot };
 
   if (ammoMode !== 'bottomless_mag' && runtime.magAmmo <= 0) {
     return { events, switchedSlot };
   }
 
-  // Glock burst mode
+  runtime.inspectRemaining = 0;
+
+  // Burst fire mode trigger
   if (runtime.burstModeEnabled && def.trigger.burstCount && def.trigger.burstCount > 1) {
     runtime.burstRemaining = Math.min(def.trigger.burstCount - 1, Math.max(0, runtime.magAmmo - 1));
     runtime.burstTimer = def.trigger.burstDelaySec ?? 0.05;
@@ -248,12 +296,28 @@ export function stepWeaponRuntime(ctx: WeaponStepContext): WeaponStepOutput {
 
   fireBulletShot(ctx, def, runtime, cmd.subtick, events);
 
-  // Bolt-action snipers unscope after firing
+  // Bolt-action dual-scope snipers unscope after firing
   if (def.altFire.kind === 'dual_scope' && runtime.scopeLevel > 0) {
     runtime.scopeLevel = 0;
   }
 
   return { events, switchedSlot };
+}
+
+function insertSingleShell(
+  runtime: ActiveWeaponRuntime,
+  def: WeaponDefinition,
+  ruleset: MatchRuleset,
+): void {
+  if (runtime.magAmmo >= def.reload.magazineSize) return;
+  if (ruleset.arsenal.gunplay.ammoMode === 'infinite_reserve') {
+    runtime.magAmmo++;
+    return;
+  }
+  if (runtime.reserveAmmo > 0) {
+    runtime.magAmmo++;
+    runtime.reserveAmmo--;
+  }
 }
 
 function finishReload(
@@ -287,248 +351,272 @@ function fireBulletShot(
 
   const rng = Xoshiro128.fromParts(ctx.matchSeed, ctx.tick, p.id, runtime.shotSeq);
 
-  // 1. Compute total spread & recoil
+  // ADS optics (AUG / SG553) reduce recoil noticeably
+  const recoilScopeMult =
+    def.altFire.kind === 'ads_zoom' && runtime.scopeLevel > 0 ? 0.72 : 1.0;
+
   const totalSpreadRad = def.spread.computeTotalSpreadRad(p, runtime, def, ruleset);
   const spreadOffsets = def.spread.sampleSpreadOffsetsRad(totalSpreadRad, rng);
-  const recoilRes = def.recoil.onShot(runtime, rng, ruleset.arsenal.gunplay.recoilScale);
-  def.spread.onShot(runtime, p);
-
-  // Apply recoil aimPunch visually & update shot direction
-  const shotPitch = clamp(
-    p.pitch + (recoilRes.pitchDeg + p.aimPunchPitchDeg) * DEG_TO_RAD + spreadOffsets.pitchRad,
-    -89 * DEG_TO_RAD,
-    89 * DEG_TO_RAD,
+  const recoilRes = def.recoil.onShot(
+    runtime,
+    rng,
+    ruleset.arsenal.gunplay.recoilScale * recoilScopeMult,
   );
-  // Note: positive yawDeg in pattern goes RIGHT, while positive yaw in our Euler turns LEFT -> subtract yawDeg!
-  const shotYaw =
-    p.yaw - (recoilRes.yawDeg + p.aimPunchYawDeg) * DEG_TO_RAD + spreadOffsets.yawRad;
+  def.spread.onShot(runtime, p);
 
   const eyeOrigin: Vec3 = {
     x: p.pos.x,
     y: p.pos.y + getEyeHeight(p.stance, p.bodyScale),
     z: p.pos.z,
   };
-  const bulletDir = lookDirFromAngles(shotYaw, shotPitch);
-  const maxDist = def.ballistics.maxRangeMeters;
 
-  // 2. Trace world geometry (penetration vs single raycast)
+  const pelletCount = Math.max(1, def.ballistics.pelletCount ?? 1);
+  const pelletSpreadRad = def.ballistics.pelletSpreadRad ?? 0;
+  const maxDist = def.ballistics.maxRangeMeters;
   const penEnabled = ruleset.arsenal.gunplay.penetrationEnabled && def.ballistics.penetrationPower > 0;
   const penPower = def.ballistics.penetrationPower * ruleset.arsenal.gunplay.penetrationScale;
+  const isSilenced = !!def.silenced && !runtime.silencerDetached;
 
-  const worldPen = penEnabled
-    ? world.raycastPenetration(eyeOrigin, bulletDir, maxDist, penPower, def.damage.baseDamage, 4)
-    : (() => {
-        const hit = world.raycast(eyeOrigin, bulletDir, maxDist);
-        return {
-          segments: hit.hit
-            ? [
-                {
-                  enterPoint: hit.point,
-                  exitPoint: hit.point,
-                  thicknessMeters: 0,
-                  material: hit.material,
-                  elementId: hit.elementId,
-                  remainingDamage: 0,
-                },
-              ]
-            : [],
-          endPoint: hit.point,
-          stoppedInWall: hit.hit,
-          remainingDamage: 0,
-        };
-      })();
+  for (let pelletIdx = 0; pelletIdx < pelletCount; pelletIdx++) {
+    let pelletPitchOff = 0;
+    let pelletYawOff = 0;
+    if (pelletCount > 1 && pelletSpreadRad > 0) {
+      // Deterministic ring + core pellet distribution matching CS2 shotguns
+      const r = Math.sqrt((pelletIdx + 0.3) / pelletCount) * pelletSpreadRad;
+      const theta = pelletIdx * 2.39996 + rng.nextFloat() * 0.4; // golden angle
+      pelletPitchOff = Math.sin(theta) * r;
+      pelletYawOff = Math.cos(theta) * r;
+    }
 
-  // Check L1 bullet destruction on first world hit (if destructible glass/wood)
-  if (ruleset.map.destruction.bulletDestruction && worldPen.segments.length > 0) {
-    const firstWall = worldPen.segments[0];
-    if (firstWall.elementId !== undefined) {
-      const matProps = getMaterialProps(firstWall.material);
-      if (matProps.bulletDestructible) {
-        const structDmg = def.damage.baseDamage * def.impactPolicy.destructibleDamageMultiplier;
-        const mut = ctx.onDamageElement(firstWall.elementId, structDmg, bulletDir);
-        if (mut) {
-          events.push({
-            type: 'wall_break',
-            tick: ctx.tick,
-            mutation: mut,
-            pos: firstWall.enterPoint,
-            material: firstWall.material,
-          });
+    const shotPitch = clamp(
+      p.pitch +
+        (recoilRes.pitchDeg + p.aimPunchPitchDeg) * DEG_TO_RAD +
+        spreadOffsets.pitchRad +
+        pelletPitchOff,
+      -89 * DEG_TO_RAD,
+      89 * DEG_TO_RAD,
+    );
+    const shotYaw =
+      p.yaw -
+      (recoilRes.yawDeg + p.aimPunchYawDeg) * DEG_TO_RAD +
+      spreadOffsets.yawRad +
+      pelletYawOff;
+
+    const bulletDir = lookDirFromAngles(shotYaw, shotPitch);
+
+    const worldPen = penEnabled
+      ? world.raycastPenetration(eyeOrigin, bulletDir, maxDist, penPower, def.damage.baseDamage, 4)
+      : (() => {
+          const hit = world.raycast(eyeOrigin, bulletDir, maxDist);
+          return {
+            segments: hit.hit
+              ? [
+                  {
+                    enterPoint: hit.point,
+                    exitPoint: hit.point,
+                    thicknessMeters: 0,
+                    material: hit.material,
+                    elementId: hit.elementId,
+                    remainingDamage: 0,
+                  },
+                ]
+              : [],
+            endPoint: hit.point,
+            stoppedInWall: hit.hit,
+            remainingDamage: 0,
+          };
+        })();
+
+    if (ruleset.map.destruction.bulletDestruction && worldPen.segments.length > 0) {
+      const firstWall = worldPen.segments[0];
+      if (firstWall.elementId !== undefined) {
+        const matProps = getMaterialProps(firstWall.material);
+        if (matProps.bulletDestructible) {
+          const structDmg = def.damage.baseDamage * def.impactPolicy.destructibleDamageMultiplier;
+          const mut = ctx.onDamageElement(firstWall.elementId, structDmg, bulletDir);
+          if (mut) {
+            events.push({
+              type: 'wall_break',
+              tick: ctx.tick,
+              mutation: mut,
+              pos: firstWall.enterPoint,
+              material: firstWall.material,
+            });
+          }
         }
       }
     }
-  }
 
-  // 3. Test ray segments against lag-compensated enemy players
-  const firstWallDist =
-    worldPen.segments.length > 0
-      ? Math.hypot(
-          worldPen.segments[0].enterPoint.x - eyeOrigin.x,
-          worldPen.segments[0].enterPoint.y - eyeOrigin.y,
-          worldPen.segments[0].enterPoint.z - eyeOrigin.z,
-        )
-      : maxDist;
+    const firstWallDist =
+      worldPen.segments.length > 0
+        ? Math.hypot(
+            worldPen.segments[0].enterPoint.x - eyeOrigin.x,
+            worldPen.segments[0].enterPoint.y - eyeOrigin.y,
+            worldPen.segments[0].enterPoint.z - eyeOrigin.z,
+          )
+        : maxDist;
 
-  // Segment 0: [0, firstWallDist]
-  let playerHit = findClosestPlayerHitInRange(
-    ctx,
-    p,
-    eyeOrigin,
-    bulletDir,
-    0,
-    firstWallDist,
-    subtick,
-  );
+    let playerHit = findClosestPlayerHitInRange(
+      ctx,
+      p,
+      eyeOrigin,
+      bulletDir,
+      0,
+      firstWallDist,
+      subtick,
+    );
 
-  let hitWallbang = false;
-  let overrideBaseDamage: number | undefined;
-  let finalTraceEnd = worldPen.segments.length > 0 ? worldPen.segments[0].enterPoint : worldPen.endPoint;
+    let hitWallbang = false;
+    let overrideBaseDamage: number | undefined;
+    let finalTraceEnd = worldPen.segments.length > 0 ? worldPen.segments[0].enterPoint : worldPen.endPoint;
 
-  // If no player before first wall, check subsequent penetration segments!
-  if (!playerHit && penEnabled && worldPen.segments.length > 0) {
-    for (let sIdx = 0; sIdx < worldPen.segments.length; sIdx++) {
-      const seg = worldPen.segments[sIdx];
-      if (seg.remainingDamage <= 1) break;
-      const segStartDist = Math.hypot(
-        seg.exitPoint.x - eyeOrigin.x,
-        seg.exitPoint.y - eyeOrigin.y,
-        seg.exitPoint.z - eyeOrigin.z,
-      );
-      const nextWallDist =
-        sIdx + 1 < worldPen.segments.length
-          ? Math.hypot(
-              worldPen.segments[sIdx + 1].enterPoint.x - eyeOrigin.x,
-              worldPen.segments[sIdx + 1].enterPoint.y - eyeOrigin.y,
-              worldPen.segments[sIdx + 1].enterPoint.z - eyeOrigin.z,
-            )
-          : Math.hypot(
-              worldPen.endPoint.x - eyeOrigin.x,
-              worldPen.endPoint.y - eyeOrigin.y,
-              worldPen.endPoint.z - eyeOrigin.z,
-            );
+    if (!playerHit && penEnabled && worldPen.segments.length > 0) {
+      for (let sIdx = 0; sIdx < worldPen.segments.length; sIdx++) {
+        const seg = worldPen.segments[sIdx];
+        if (seg.remainingDamage <= 1) break;
+        const segStartDist = Math.hypot(
+          seg.exitPoint.x - eyeOrigin.x,
+          seg.exitPoint.y - eyeOrigin.y,
+          seg.exitPoint.z - eyeOrigin.z,
+        );
+        const nextWallDist =
+          sIdx + 1 < worldPen.segments.length
+            ? Math.hypot(
+                worldPen.segments[sIdx + 1].enterPoint.x - eyeOrigin.x,
+                worldPen.segments[sIdx + 1].enterPoint.y - eyeOrigin.y,
+                worldPen.segments[sIdx + 1].enterPoint.z - eyeOrigin.z,
+              )
+            : Math.hypot(
+                worldPen.endPoint.x - eyeOrigin.x,
+                worldPen.endPoint.y - eyeOrigin.y,
+                worldPen.endPoint.z - eyeOrigin.z,
+              );
 
-      const penHit = findClosestPlayerHitInRange(
-        ctx,
-        p,
-        eyeOrigin,
-        bulletDir,
-        segStartDist,
-        nextWallDist,
-        subtick,
-      );
-      if (penHit) {
-        playerHit = penHit;
-        hitWallbang = true;
-        overrideBaseDamage = seg.remainingDamage;
-        break;
+        const penHit = findClosestPlayerHitInRange(
+          ctx,
+          p,
+          eyeOrigin,
+          bulletDir,
+          segStartDist,
+          nextWallDist,
+          subtick,
+        );
+        if (penHit) {
+          playerHit = penHit;
+          hitWallbang = true;
+          overrideBaseDamage = seg.remainingDamage;
+          break;
+        }
+        finalTraceEnd = worldPen.endPoint;
       }
-      finalTraceEnd = worldPen.endPoint;
     }
-  }
 
-  if (playerHit) {
-    finalTraceEnd = playerHit.hit.point;
-  }
-
-  // 4. Smoke interaction (through-smoke flag & CS2 bullet carve hole)
-  let throughSmoke = false;
-  const hitDist = Math.hypot(
-    finalTraceEnd.x - eyeOrigin.x,
-    finalTraceEnd.y - eyeOrigin.y,
-    finalTraceEnd.z - eyeOrigin.z,
-  );
-  for (let i = 0; i < ctx.smokes.length; i++) {
-    const sm = ctx.smokes[i];
-    if (sm.heClearedUntilTick > ctx.tick) continue;
-    if (rayIntersectsSphere(eyeOrigin, bulletDir, sm.center, sm.radius, hitDist)) {
-      throughSmoke = true;
-      sm.carvedHoles.push({
-        origin: { ...eyeOrigin },
-        dir: { ...bulletDir },
-        expiresAtTick: ctx.tick + Math.round(0.35 * ruleset.global.rules.tickRate),
-      });
-      if (sm.carvedHoles.length > 16) sm.carvedHoles.shift();
+    if (playerHit) {
+      finalTraceEnd = playerHit.hit.point;
     }
-  }
 
-  events.push({
-    type: 'shot',
-    tick: ctx.tick,
-    playerId: p.id,
-    weaponId: def.id,
-    origin: eyeOrigin,
-    endPoint: finalTraceEnd,
-    wallbang: hitWallbang,
-    silenced: !!def.silenced,
-    impactMaterial: !playerHit && worldPen.segments.length > 0 ? worldPen.segments[0].material : undefined,
-    throughSmoke,
-  });
-
-  // 5. Apply damage, tagging, aim punch & kill events
-  if (playerHit) {
-    const victim = playerHit.target;
-    const hadArmor = victim.armor > 0;
-    const breakdown = computeCS2HitDamage(
-      def,
-      playerHit.hit.distance,
-      playerHit.hit.zone,
-      victim.armor,
-      victim.hasHelmet,
-      ruleset,
-      overrideBaseDamage,
+    let throughSmoke = false;
+    const hitDist = Math.hypot(
+      finalTraceEnd.x - eyeOrigin.x,
+      finalTraceEnd.y - eyeOrigin.y,
+      finalTraceEnd.z - eyeOrigin.z,
     );
+    for (let i = 0; i < ctx.smokes.length; i++) {
+      const sm = ctx.smokes[i];
+      if (sm.heClearedUntilTick > ctx.tick) continue;
+      if (rayIntersectsSphere(eyeOrigin, bulletDir, sm.center, sm.radius, hitDist)) {
+        throughSmoke = true;
+        sm.carvedHoles.push({
+          origin: { ...eyeOrigin },
+          dir: { ...bulletDir },
+          expiresAtTick: ctx.tick + Math.round(0.35 * ruleset.global.rules.tickRate),
+        });
+        if (sm.carvedHoles.length > 16) sm.carvedHoles.shift();
+      }
+    }
 
-    victim.armor = Math.max(0, victim.armor - breakdown.armorDamage);
-    victim.hp = Math.max(0, victim.hp - breakdown.hpDamage);
-    victim.lastDamagedTimeSec = ctx.tick / ruleset.global.rules.tickRate;
-    p.damageDealt += breakdown.hpDamage;
-
-    const targetDef = getEffectiveWeaponDef(
-      (getActiveWeaponRuntime(victim) ?? victim.meleeWeapon).weaponId,
-      ruleset,
-    );
-    applyMovementTagging(victim, ruleset.movement, def.damage.taggingPower, targetDef.maxMoveSpeed);
-    applyHitReactionToTarget(victim, def, playerHit.hit.zone, hadArmor, ruleset);
-
-    const fatal = victim.hp <= 0;
     events.push({
-      type: 'hit',
+      type: 'shot',
       tick: ctx.tick,
-      attackerId: p.id,
-      victimId: victim.id,
+      playerId: p.id,
       weaponId: def.id,
-      zone: playerHit.hit.zone,
-      damage: breakdown.hpDamage,
-      armorDamage: breakdown.armorDamage,
+      origin: eyeOrigin,
+      endPoint: finalTraceEnd,
       wallbang: hitWallbang,
+      silenced: isSilenced,
+      impactNormal:
+        !playerHit && worldPen.segments.length > 0
+          ? world.raycast(eyeOrigin, bulletDir, maxDist).normal
+          : undefined,
+      impactMaterial: !playerHit && worldPen.segments.length > 0 ? worldPen.segments[0].material : undefined,
       throughSmoke,
-      point: playerHit.hit.point,
-      fatal,
     });
 
-    if (fatal) {
-      victim.alive = false;
-      victim.deaths++;
-      p.kills++;
-      const headshot = playerHit.hit.zone === 'head';
-      if (headshot) p.headshots++;
-      if (ruleset.global.vitality.killHealAmount > 0) {
-        p.hp = Math.min(p.maxHp, p.hp + ruleset.global.vitality.killHealAmount);
-      }
-      if (ruleset.global.vitality.killInstantReload) {
-        runtime.magAmmo = def.reload.magazineSize;
-      }
-      p.money = Math.min(16000, p.money + def.killReward);
+    if (playerHit && playerHit.target.alive) {
+      const victim = playerHit.target;
+      const hadArmor = victim.armor > 0;
+      const breakdown = computeCS2HitDamage(
+        def,
+        playerHit.hit.distance,
+        playerHit.hit.zone,
+        victim.armor,
+        victim.hasHelmet,
+        ruleset,
+        overrideBaseDamage,
+      );
+
+      victim.armor = Math.max(0, victim.armor - breakdown.armorDamage);
+      victim.hp = Math.max(0, victim.hp - breakdown.hpDamage);
+      victim.lastDamagedTimeSec = ctx.tick / ruleset.global.rules.tickRate;
+      p.damageDealt += breakdown.hpDamage;
+
+      const targetDef = getEffectiveWeaponDef(
+        (getActiveWeaponRuntime(victim) ?? victim.meleeWeapon).weaponId,
+        ruleset,
+      );
+      applyMovementTagging(victim, ruleset.movement, def.damage.taggingPower, targetDef.maxMoveSpeed);
+      applyHitReactionToTarget(victim, def, playerHit.hit.zone, hadArmor, ruleset);
+
+      const fatal = victim.hp <= 0;
       events.push({
-        type: 'kill',
+        type: 'hit',
         tick: ctx.tick,
         attackerId: p.id,
         victimId: victim.id,
         weaponId: def.id,
-        headshot,
+        zone: playerHit.hit.zone,
+        damage: breakdown.hpDamage,
+        armorDamage: breakdown.armorDamage,
         wallbang: hitWallbang,
         throughSmoke,
+        point: playerHit.hit.point,
+        fatal,
       });
+
+      if (fatal) {
+        victim.alive = false;
+        victim.deaths++;
+        p.kills++;
+        const headshot = playerHit.hit.zone === 'head';
+        if (headshot) p.headshots++;
+        if (ruleset.global.vitality.killHealAmount > 0) {
+          p.hp = Math.min(p.maxHp, p.hp + ruleset.global.vitality.killHealAmount);
+        }
+        if (ruleset.global.vitality.killInstantReload) {
+          runtime.magAmmo = def.reload.magazineSize;
+        }
+        p.money = Math.min(16000, p.money + def.killReward);
+        events.push({
+          type: 'kill',
+          tick: ctx.tick,
+          attackerId: p.id,
+          victimId: victim.id,
+          weaponId: def.id,
+          headshot,
+          wallbang: hitWallbang,
+          throughSmoke,
+        });
+      }
     }
   }
 }
@@ -542,6 +630,9 @@ function executeKnifeSwing(
 ): void {
   const { player: p, ruleset, world } = ctx;
   runtime.fireCooldown = isHeavy ? 1.0 : 0.4;
+  runtime.inspectRemaining = 0;
+  runtime.meleeSwingCount++;
+  runtime.lastMeleeHeavy = isHeavy;
 
   const eyeOrigin: Vec3 = {
     x: p.pos.x,
@@ -558,6 +649,14 @@ function executeKnifeSwing(
 
   const hitRes = findClosestPlayerHitInRange(ctx, p, eyeOrigin, dir, 0, maxCheck, 0.5);
   events.push({
+    type: 'melee_swing',
+    tick: ctx.tick,
+    playerId: p.id,
+    heavy: isHeavy,
+    hit: !!hitRes || wallHit.hit,
+  });
+
+  events.push({
     type: 'shot',
     tick: ctx.tick,
     playerId: p.id,
@@ -566,6 +665,7 @@ function executeKnifeSwing(
     endPoint: hitRes ? hitRes.hit.point : addVec3(eyeOrigin, { x: dir.x * maxCheck, y: dir.y * maxCheck, z: dir.z * maxCheck }),
     wallbang: false,
     silenced: true,
+    impactNormal: !hitRes && wallHit.hit ? wallHit.normal : undefined,
     impactMaterial: !hitRes && wallHit.hit ? wallHit.material : undefined,
   });
 

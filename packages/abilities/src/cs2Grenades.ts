@@ -41,34 +41,63 @@ export function tryThrowHeldGrenade(
   tick: number,
   events: SimEvent[],
 ): GrenadeProjectileState | null {
-  if (!ruleset.arsenal.throwables.enabled) return null;
+  if (!ruleset.arsenal.throwables.enabled) {
+    player.grenadePinPulled = false;
+    player.grenadePullTime = 0;
+    return null;
+  }
   const kind = slotToGrenadeKind(player.activeSlot);
-  if (!kind) return null;
-
-  const count = player.grenades[kind];
-  if (count <= 0) return null;
-
-  const firePressed = hasButton(cmd, BUTTON.FIRE) && (prevButtons & BUTTON.FIRE) === 0;
-  const altPressed = hasButton(cmd, BUTTON.ALT_FIRE) && (prevButtons & BUTTON.ALT_FIRE) === 0;
-  if (!firePressed && !altPressed) return null;
-
-  const strength: ThrowStrength =
-    firePressed && hasButton(cmd, BUTTON.ALT_FIRE)
-      ? 'medium'
-      : firePressed
-        ? 'full'
-        : 'underhand';
-
-  player.grenades[kind]--;
-  const proj = spawnGrenadeProjectile(nextGrenadeId, kind, player, strength, ruleset);
-  events.push({ type: 'grenade_throw', tick, playerId: player.id, kind });
-
-  // Auto-switch back to previous weapon or primary/secondary
-  if (player.grenades[kind] <= 0) {
-    player.activeSlot = player.primaryWeapon ? 0 : player.secondaryWeapon ? 1 : 2;
+  if (!kind) {
+    player.grenadePinPulled = false;
+    player.grenadePullTime = 0;
+    return null;
   }
 
-  return proj;
+  const count = player.grenades[kind];
+  if (count <= 0) {
+    player.grenadePinPulled = false;
+    player.grenadePullTime = 0;
+    return null;
+  }
+
+  const fireHeld = hasButton(cmd, BUTTON.FIRE);
+  const altHeld = hasButton(cmd, BUTTON.ALT_FIRE);
+  const dt = 1 / ruleset.global.rules.tickRate;
+
+  // Step 1: Pulling pin while button(s) held
+  if (fireHeld || altHeld) {
+    player.grenadePinPulled = true;
+    player.grenadePullTime += dt;
+    return null;
+  }
+
+  // Step 2: Released trigger after pulling pin -> launch projectile!
+  if (player.grenadePinPulled) {
+    const prevFire = (prevButtons & BUTTON.FIRE) !== 0;
+    const prevAlt = (prevButtons & BUTTON.ALT_FIRE) !== 0;
+    const strength: ThrowStrength =
+      prevFire && prevAlt
+        ? 'medium'
+        : prevAlt && !prevFire
+          ? 'underhand'
+          : 'full';
+
+    player.grenadePinPulled = false;
+    player.grenadePullTime = 0;
+    player.grenadeThrowAnim = 0.28;
+    player.grenades[kind]--;
+
+    const proj = spawnGrenadeProjectile(nextGrenadeId, kind, player, strength, ruleset);
+    events.push({ type: 'grenade_throw', tick, playerId: player.id, kind });
+
+    // Auto-switch back to primary/secondary/knife if grenade exhausted
+    if (player.grenades[kind] <= 0) {
+      player.activeSlot = player.primaryWeapon ? 0 : player.secondaryWeapon ? 1 : 2;
+    }
+    return proj;
+  }
+
+  return null;
 }
 
 export function detonateCS2Grenade(opts: {

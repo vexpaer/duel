@@ -14,6 +14,7 @@ import {
   MatchSimulation,
   type WorldSnapshotPacket,
 } from '../src/index';
+import { getMapById, PRESET_CS2_CARGO_SHIP } from '../../presets/src/index';
 
 function buildDuelTestMap(): MapDocument {
   return {
@@ -96,6 +97,15 @@ describe('@duel/net Binary Protocol & 1v1 MatchSimulation', () => {
           aimPunchPitchDeg: 0.8,
           aimPunchYawDeg: -0.2,
           inaccuracyTotal: 0.008,
+          deployRemaining: 0.35,
+          deployTotal: 1.0,
+          reloadTotal: 2.5,
+          inspectRemaining: 1.2,
+          silencerDetached: false,
+          meleeSwingCount: 3,
+          lastMeleeHeavy: true,
+          grenadePinPulled: false,
+          grenadeThrowAnim: 0.12,
         },
       ],
       grenades: [],
@@ -114,6 +124,15 @@ describe('@duel/net Binary Protocol & 1v1 MatchSimulation', () => {
     expect(decodedSnap.players[0].weaponId).toBe('cs2_ak47');
     expect(decodedSnap.players[0].hp).toBe(84);
     expect(decodedSnap.players[0].money).toBe(3500);
+    expect(decodedSnap.players[0].deployRemaining).toBeCloseTo(0.35, 2);
+    expect(decodedSnap.players[0].deployTotal).toBeCloseTo(1.0, 2);
+    expect(decodedSnap.players[0].reloadTotal).toBeCloseTo(2.5, 2);
+    expect(decodedSnap.players[0].inspectRemaining).toBeCloseTo(1.2, 2);
+    expect(decodedSnap.players[0].silencerDetached).toBe(false);
+    expect(decodedSnap.players[0].meleeSwingCount).toBe(3);
+    expect(decodedSnap.players[0].lastMeleeHeavy).toBe(true);
+    expect(decodedSnap.players[0].grenadePinPulled).toBe(false);
+    expect(decodedSnap.players[0].grenadeThrowAnim).toBeCloseTo(0.12, 2);
   });
 
   it('runs a full 1v1 duel round: shot registration, kill, score/economy, and replay output', () => {
@@ -173,5 +192,84 @@ describe('@duel/net Binary Protocol & 1v1 MatchSimulation', () => {
     expect(replay).not.toBeNull();
     expect(replay?.header.replayCode).toBe('NET1V1');
     expect(replay?.bookmarks.some((b) => b.type === 'kill' || b.type === 'headshot')).toBe(true);
+  });
+
+  it('supports CS2 hold-to-pull-pin and release-to-throw grenade lifecycle', () => {
+    const ruleset = mergeRulesetOverrides(createDefaultCS2Ruleset(), {
+      global: {
+        match: { warmupEnabled: false, freezeTimeSec: 0 },
+        rules: { economyMode: 'free_loadout' },
+      },
+    });
+    const sim = new MatchSimulation({
+      matchId: 'test_nade_pin',
+      matchSeed: 101,
+      ruleset,
+      mapDoc: buildDuelTestMap(),
+    });
+    const pT = sim.addPlayer('Thrower', 'T', false);
+    sim.addPlayer('Target', 'CT', false);
+    sim.startMatch();
+    sim.stepTick();
+    expect(sim.state.phase).toBe('round_active');
+
+    pT.activeSlot = 3; // HE Grenade
+    const startCount = pT.grenades.hegrenade;
+    expect(startCount).toBeGreaterThanOrEqual(1);
+
+    // Tick 1: pull pin (hold FIRE) -> projectile NOT yet spawned
+    const pullCmd = createEmptyUserCmd(10, sim.state.tick + 1);
+    pullCmd.buttons = BUTTON.FIRE;
+    sim.enqueueUserCmds(pT.id, [pullCmd]);
+    sim.stepTick();
+    expect(pT.grenadePinPulled).toBe(true);
+    expect(sim.state.grenades).toHaveLength(0);
+
+    // Tick 2: release trigger -> grenade launches and throw animation starts
+    const releaseCmd = createEmptyUserCmd(11, sim.state.tick + 1);
+    releaseCmd.buttons = 0;
+    sim.enqueueUserCmds(pT.id, [releaseCmd]);
+    const throwOut = sim.stepTick();
+    expect(pT.grenadePinPulled).toBe(false);
+    expect(pT.grenadeThrowAnim).toBeGreaterThan(0);
+    expect(sim.state.grenades).toHaveLength(1);
+    expect(sim.state.grenades[0].kind).toBe('hegrenade');
+    expect(pT.grenades.hegrenade).toBe(startCount - 1);
+    expect(throwOut.events.some((e) => e.type === 'grenade_throw' && e.kind === 'hegrenade')).toBe(true);
+  });
+
+  it('allows free_loadout weapon swapping and overwrites on PRESET_CS2_CARGO_SHIP', () => {
+    const sim = new MatchSimulation({
+      matchId: 'test_cargo_buy',
+      matchSeed: 202,
+      ruleset: PRESET_CS2_CARGO_SHIP,
+      mapDoc: getMapById('cargo_ship'),
+      mapResolver: getMapById,
+    });
+    const pT = sim.addPlayer('Buyer', 'T', false);
+    sim.addPlayer('BotCT', 'CT', true);
+    sim.startMatch();
+
+    expect(pT.primaryWeapon?.weaponId).toBe('cs2_ak47');
+
+    // Swap primary: AK-47 -> M4A1-S -> AWP
+    expect(sim.buyItem(pT.id, 'cs2_m4a1s')).toBe(true);
+    expect(pT.primaryWeapon?.weaponId).toBe('cs2_m4a1s');
+    expect(pT.primaryWeapon?.magAmmo).toBe(20);
+    expect(pT.activeSlot).toBe(0);
+
+    expect(sim.buyItem(pT.id, 'cs2_awp')).toBe(true);
+    expect(pT.primaryWeapon?.weaponId).toBe('cs2_awp');
+    expect(pT.primaryWeapon?.magAmmo).toBe(5);
+    expect(pT.activeSlot).toBe(0);
+
+    // Swap secondary: Deagle -> USP-S -> Zeus
+    expect(sim.buyItem(pT.id, 'cs2_usps')).toBe(true);
+    expect(pT.secondaryWeapon?.weaponId).toBe('cs2_usps');
+    expect(pT.activeSlot).toBe(1);
+
+    expect(sim.buyItem(pT.id, 'cs2_zeus')).toBe(true);
+    expect(pT.secondaryWeapon?.weaponId).toBe('cs2_zeus');
+    expect(pT.activeSlot).toBe(1);
   });
 });

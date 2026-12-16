@@ -8,17 +8,15 @@ import {
   type PlayerState,
   type SimEvent,
   type TeamId,
+  type Vec3,
 } from '@duel/core';
 import { ChunkedWorld } from '@duel/world';
-import { weaponRegistry } from '@duel/weapons';
+import { getActiveWeaponRuntime, weaponRegistry } from '@duel/weapons';
 import { decodeReplayBinary, encodeReplayBinary, ReplayCameraController, ReplayPlayer, type ReplayFile } from '@duel/replay';
 import {
   ClientPredictor,
-  createLoopbackTransportPair,
-  decodeClientMessage,
   decodeServerMessage,
   encodeClientMessage,
-  encodeServerMessage,
   EntityInterpolator,
   MatchSimulation,
   MSG,
@@ -35,7 +33,7 @@ import { useAppStore } from '../store/appStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { AudioEngine } from './AudioEngine';
 import { InputController } from './InputController';
-import { FpsRenderer, type RenderPlayerInput } from './Renderer';
+import { FpsRenderer, type RenderPlayerInput, type ViewmodelAnimInput } from './Renderer';
 
 export interface KillfeedEntry {
   id: number;
@@ -67,7 +65,14 @@ export interface HudState {
   magAmmo: number;
   reserveAmmo: number;
   reloading: boolean;
+  reloadRemaining: number;
+  reloadTotal: number;
+  deployRemaining: number;
   scopeLevel: number;
+  scopeMode: 'none' | 'sniper' | 'ads';
+  silencerDetached: boolean;
+  burstModeEnabled: boolean;
+  grenadePinPulled: boolean;
   flashAlpha: number;
   speedMs: number;
   speedUnits: number;
@@ -82,6 +87,11 @@ export interface HudState {
   hitmarkerHeadshot: boolean;
   scoreboardHeld: boolean;
   pointerLocked: boolean;
+  isLocal: boolean;
+  pingMs: number;
+  localYaw: number;
+  localPos: Vec3;
+  mapId: string;
   players: SnapshotPlayerState[];
   killfeed: KillfeedEntry[];
 }
@@ -93,8 +103,6 @@ export class GameClient {
 
   private transport: ITransport | null = null;
   private localSim: MatchSimulation | null = null;
-  private localServerTransport: ITransport | null = null;
-  private localServerInterval: ReturnType<typeof setInterval> | null = null;
   private pingInterval: ReturnType<typeof setInterval> | null = null;
   private simAccum = 0;
 
@@ -103,8 +111,10 @@ export class GameClient {
   private clientWorld: ChunkedWorld | null = null;
   private latestSnapshot: WorldSnapshotPacket | null = null;
   private localPredictedPlayer: PlayerState | null = null;
+  private prevLocalPositions = new Map<number, Vec3>();
   private localPlayerId = 1;
   private activeSlotCycleGrenade = 4;
+  private localShotCounter = 0;
 
   // Replay mode
   private replayPlayer: ReplayPlayer | null = null;
@@ -113,7 +123,11 @@ export class GameClient {
   private replayKeys = new Set<string>();
 
   private rafId: number | null = null;
+  private yieldTimer: ReturnType<typeof setTimeout> | null = null;
   private lastFrameMs = 0;
+  private lastSimDt = 0;
+  private lastHudPushMs = 0;
+  private lastHudKey = '';
   private hudSubscribers = new Set<(hud: HudState) => void>();
   private replaySubscribers = new Set<() => void>();
   private killfeed: KillfeedEntry[] = [];
@@ -194,6 +208,10 @@ export class GameClient {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    if (this.yieldTimer !== null) {
+      clearTimeout(this.yieldTimer);
+      this.yieldTimer = null;
+    }
     this.input.detach();
     this.renderer?.dispose();
     this.renderer = null;
@@ -235,7 +253,16 @@ export class GameClient {
     return this.renderer;
   }
 
-  async startLocalRoom(ruleset: MatchRuleset, botDifficulty: BotDifficulty, autoStart = true): Promise<void> {
+  getClientWorld(): ChunkedWorld | null {
+    return this.clientWorld;
+  }
+
+  async startLocalRoom(
+    ruleset: MatchRuleset,
+    botDifficulty: BotDifficulty,
+    autoStart = true,
+    localOpts?: { allies?: number; enemies?: number },
+  ): Promise<void> {
     this.disconnect();
     this.audio.ensureContext();
     const s = useSettingsStore.getState();
@@ -252,25 +279,32 @@ export class GameClient {
     });
     sim.setBotDifficulty(botDifficulty);
     const human = sim.addPlayer(s.playerName, 'T', false);
-    if (ruleset.global.match.mode !== 'sandbox') {
-      sim.addPlayer('BOT Alpha', 'CT', true);
+
+    const isSandbox = ruleset.global.match.mode === 'sandbox';
+    const isLargeTeam =
+      ruleset.id === 'cs2_cargo_ship' || ruleset.global.match.teamFormat === '5v5';
+    const alliesCount = localOpts?.allies ?? (isSandbox ? 0 : isLargeTeam ? 2 : 0);
+    const enemiesCount = localOpts?.enemies ?? (isSandbox ? 0 : isLargeTeam ? 3 : 1);
+
+    const allyNames = ['BOT Vance', 'BOT Kestrel', 'BOT Rook', 'BOT Halo'];
+    const enemyNames = ['BOT Alpha', 'BOT Bravo', 'BOT Delta', 'BOT Echo', 'BOT Foxtrot'];
+    for (let i = 0; i < alliesCount; i++) {
+      sim.addPlayer(allyNames[i] ?? `BOT T${i + 1}`, 'T', true);
+    }
+    for (let i = 0; i < enemiesCount; i++) {
+      sim.addPlayer(enemyNames[i] ?? `BOT CT${i + 1}`, 'CT', true);
     }
 
-    const [clientTr, serverTr] = createLoopbackTransportPair(0);
+    // Zero-latency direct in-memory simulation (no transport, no setInterval, no 38ms buffer)
     this.localSim = sim;
-    this.localServerTransport = serverTr;
-    this.transport = clientTr;
     this.localPlayerId = human.id;
-    this.clientWorld = new ChunkedWorld(mapDoc, ruleset.map);
+    this.clientWorld = sim.world;
     this.replayAutoSaved = false;
     this.killfeed = [];
     this.processedEventTicks.clear();
-
-    this.bindClientTransport(clientTr);
-
-    serverTr.onMessage((raw) => {
-      this.handleLocalServerMessage(raw);
-    });
+    this.prevLocalPositions.clear();
+    this.localShotCounter = 0;
+    this.simAccum = 0;
 
     const app = useAppStore.getState();
     app.setRoomInfo({
@@ -279,64 +313,41 @@ export class GameClient {
       isLocalRoom: true,
     });
 
-    const tickMs = Math.max(7, Math.round(1000 / sim.state.ruleset.global.rules.tickRate));
-    this.localServerInterval = setInterval(() => {
-      if (!this.localSim || !this.localServerTransport) return;
-      if (this.localSim.state.phase === 'lobby') return;
-      const prevPhase = this.localSim.state.phase;
-      this.localSim.stepTick();
-      const snap = this.localSim.buildSnapshotPacket();
-      this.localServerTransport.sendUnreliable(
-        encodeServerMessage({ type: MSG.SNAPSHOT_DELTA, snapshot: snap }),
-      );
-      if (this.localSim.state.phase !== prevPhase) {
-        this.pushLocalRoomState();
-      }
-      if (
-        this.localSim.state.phase === 'post_match' &&
-        !this.replayAutoSaved &&
-        this.localSim.state.ruleset.global.rules.replayRecordingEnabled
-      ) {
-        this.replayAutoSaved = true;
-        void this.saveLocalReplaySnapshot();
-      }
-    }, tickMs);
-
     if (autoStart) {
       sim.startMatch();
-      this.pushLocalRoomState();
+      const hLive = sim.state.players.find((p) => p.id === human.id);
+      if (hLive) {
+        this.input.setAngles(hLive.yaw, hLive.pitch);
+      }
+      for (const pl of sim.state.players) {
+        this.prevLocalPositions.set(pl.id, { ...pl.pos });
+      }
+      this.latestSnapshot = sim.buildSnapshotPacket();
+      this.pushLocalRoomState(true);
       app.setScreen('playing');
       app.setPauseMenuOpen(false);
       app.setBuyMenuOpen(false);
-      this.syncSettingsToRenderer();
     } else {
       app.setScreen('lobby');
     }
   }
 
-  private pushLocalRoomState(): void {
+  private pushLocalRoomState(resyncRenderer = false): void {
     if (!this.localSim) return;
     useAppStore.getState().setRoomInfo({
       roomState: this.localSim.buildRoomStatePayload(),
       localPlayerId: this.localPlayerId,
       isLocalRoom: true,
     });
-    this.syncSettingsToRenderer();
-  }
-
-  private handleLocalServerMessage(raw: Uint8Array): void {
-    if (!this.localSim) return;
-    const m = decodeClientMessage(raw);
-    if (m.type === MSG.USER_CMD_BATCH) {
-      this.localSim.enqueueUserCmds(this.localPlayerId, m.cmds);
-    } else if (m.type === MSG.ROOM_CONTROL) {
-      this.applyLocalControl(m.control);
+    if (resyncRenderer) {
+      this.syncSettingsToRenderer();
     }
   }
 
   private applyLocalControl(ctrl: RoomControlMessage): void {
     const sim = this.localSim;
     if (!sim) return;
+    let resyncRenderer = false;
     switch (ctrl.action) {
       case 'switch_team':
         sim.switchTeam(this.localPlayerId, ctrl.team);
@@ -344,13 +355,24 @@ export class GameClient {
       case 'set_ready':
         sim.setReady(this.localPlayerId, ctrl.ready);
         break;
-      case 'start_match':
+      case 'start_match': {
         this.replayAutoSaved = false;
         this.killfeed = [];
+        this.prevLocalPositions.clear();
+        this.simAccum = 0;
         sim.startMatch();
+        const hLive = sim.state.players.find((p) => p.id === this.localPlayerId);
+        if (hLive) {
+          this.input.setAngles(hLive.yaw, hLive.pitch);
+        }
+        for (const pl of sim.state.players) {
+          this.prevLocalPositions.set(pl.id, { ...pl.pos });
+        }
+        this.latestSnapshot = sim.buildSnapshotPacket();
         useAppStore.getState().setScreen('playing');
         useAppStore.getState().setPauseMenuOpen(false);
         break;
+      }
       case 'return_lobby':
         sim.returnToLobby();
         this.input.exitLock();
@@ -371,16 +393,16 @@ export class GameClient {
         break;
       case 'update_ruleset':
         sim.updateRuleset(ctrl.ruleset);
-        this.clientWorld = new ChunkedWorld(
-          getMapById(ctrl.ruleset.map.selection.mapId),
-          ctrl.ruleset.map,
-        );
+        this.clientWorld = sim.world;
+        resyncRenderer = true;
         break;
       case 'buy_item':
         sim.buyItem(this.localPlayerId, ctrl.itemId);
+        this.latestSnapshot = sim.buildSnapshotPacket();
         break;
       case 'select_loadout':
         sim.selectLoadout(this.localPlayerId, ctrl.primaryId, ctrl.secondaryId);
+        this.latestSnapshot = sim.buildSnapshotPacket();
         break;
       case 'save_replay':
         void this.saveLocalReplaySnapshot(true);
@@ -389,7 +411,7 @@ export class GameClient {
         sim.addChat(useSettingsStore.getState().playerName, ctrl.text);
         break;
     }
-    this.pushLocalRoomState();
+    this.pushLocalRoomState(resyncRenderer);
   }
 
   async saveLocalReplaySnapshot(openAfter = false): Promise<ReplayFile | null> {
@@ -634,6 +656,9 @@ export class GameClient {
       secondaryWeapon: null,
       meleeWeapon: createDefaultWeaponRuntime('cs2_knife', 0, 0),
       grenades: { ...me.grenades },
+      grenadePinPulled: me.grenadePinPulled,
+      grenadePullTime: 0,
+      grenadeThrowAnim: me.grenadeThrowAnim,
       kills: me.kills,
       deaths: me.deaths,
       assists: 0,
@@ -655,6 +680,7 @@ export class GameClient {
     for (const ev of events) {
       if (ev.type === 'shot') {
         const isLocal = ev.playerId === this.localPlayerId;
+        if (isLocal) this.localShotCounter++;
         this.audio.playShot(ev.weaponId, ev.silenced, ev.origin, isLocal, this.clientWorld, occlusion);
       } else if (ev.type === 'hit') {
         if (ev.attackerId === this.localPlayerId || ev.victimId === this.localPlayerId) {
@@ -674,6 +700,20 @@ export class GameClient {
         );
       } else if (ev.type === 'reload' && ev.playerId === this.localPlayerId) {
         this.audio.playReload();
+      } else if (ev.type === 'weapon_deploy' && ev.playerId === this.localPlayerId) {
+        this.audio.playDeploy(ev.weaponId);
+      } else if (ev.type === 'shell_insert' && ev.playerId === this.localPlayerId) {
+        this.audio.playShellInsert();
+      } else if (ev.type === 'silencer_toggle' && ev.playerId === this.localPlayerId) {
+        this.audio.playSilencerToggle();
+      } else if (ev.type === 'melee_swing') {
+        const isLocal = ev.playerId === this.localPlayerId;
+        if (isLocal) this.localShotCounter++;
+        const mPos =
+          this.localSim?.state.players.find((p) => p.id === ev.playerId)?.pos ??
+          this.latestSnapshot?.players.find((p) => p.id === ev.playerId)?.pos ??
+          null;
+        this.audio.playMeleeSwing(ev.heavy, mPos, isLocal, this.clientWorld);
       } else if (ev.type === 'grenade_bounce') {
         this.audio.playBounce(ev.pos);
       } else if (ev.type === 'he_detonate') {
@@ -808,10 +848,6 @@ export class GameClient {
 
   disconnect(): void {
     this.input.exitLock();
-    if (this.localServerInterval !== null) {
-      clearInterval(this.localServerInterval);
-      this.localServerInterval = null;
-    }
     if (this.pingInterval !== null) {
       clearInterval(this.pingInterval);
       this.pingInterval = null;
@@ -819,23 +855,51 @@ export class GameClient {
     this.transport?.close();
     this.transport = null;
     this.localSim = null;
-    this.localServerTransport = null;
     this.replayPlayer = null;
     this.replayWorld = null;
     this.latestSnapshot = null;
     this.localPredictedPlayer = null;
+    this.prevLocalPositions.clear();
+    this.localShotCounter = 0;
+    this.simAccum = 0;
     this.predictor.clear();
     this.interpolator.clear();
   }
 
   private startRafLoop(): void {
-    if (this.rafId !== null) return;
+    if (this.rafId !== null || this.yieldTimer !== null) return;
     this.lastFrameMs = performance.now();
     const tick = (nowMs: number) => {
-      const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+      this.rafId = null;
+      const swMode = this.renderer?.isSoftwareWebGL() ?? false;
+      const rawDt = Math.max(0.001, (nowMs - this.lastFrameMs) / 1000);
       this.lastFrameMs = nowMs;
-      this.onFrame(dt, nowMs);
-      this.rafId = requestAnimationFrame(tick);
+      this.lastSimDt = Math.min(swMode ? 0.50 : 0.15, rawDt);
+      const visDt = Math.min(0.05, rawDt);
+      const t0 = performance.now();
+      this.onFrame(visDt, nowMs);
+      if (swMode) {
+        const gpuMs = this.renderer?.flushSoftwareGpu() ?? 0;
+        const idleGapMs = Math.max(260, Math.min(850, Math.round(gpuMs * 1.6)));
+        this.yieldTimer = setTimeout(() => {
+          this.yieldTimer = null;
+          if (this.renderer) {
+            this.rafId = requestAnimationFrame(tick);
+          }
+        }, idleGapMs);
+      } else {
+        const cost = performance.now() - t0;
+        if (cost >= 70) {
+          this.yieldTimer = setTimeout(() => {
+            this.yieldTimer = null;
+            if (this.renderer) {
+              this.rafId = requestAnimationFrame(tick);
+            }
+          }, 45);
+        } else {
+          this.rafId = requestAnimationFrame(tick);
+        }
+      }
     };
     this.rafId = requestAnimationFrame(tick);
   }
@@ -947,80 +1011,234 @@ export class GameClient {
     const ruleset = app.roomState?.ruleset;
     if (!ruleset) return;
 
-    // Sample and transmit UserCmds at simulation tick rate
     const tickRate = ruleset.global.rules.tickRate;
     const fixedDt = 1 / tickRate;
-    const overlayOpen = app.buyMenuOpen || app.pauseMenuOpen || app.settingsOpen;
+    const overlayOpen = app.buyMenuOpen || app.pauseMenuOpen || app.settingsOpen || app.liveTuningOpen;
+    const roster = app.roomState?.roster ?? [];
 
-    this.simAccum += dt;
-    while (this.simAccum >= fixedDt) {
-      this.simAccum -= fixedDt;
-      const curTick = this.latestSnapshot?.tick ?? 0;
-      const cmd = this.input.sampleUserCmd(curTick + 1, 0.5, overlayOpen);
+    let snap: WorldSnapshotPacket;
+    let renderPlayers: RenderPlayerInput[];
+    let me: SnapshotPlayerState | undefined;
+    let localPos: Vec3;
+    let localStance: PlayerState['stance'];
+    let isLocal = false;
+    let pingMs = 0;
 
-      if (this.localSim) {
+    let deployRemaining = 0;
+    let deployTotal = 0;
+    let reloadRemaining = 0;
+    let reloadTotal = 0;
+    let inspectRemaining = 0;
+    let silencerDetached = false;
+    let burstModeEnabled = false;
+    let meleeSwingCount = 0;
+    let lastMeleeHeavy = false;
+    let grenadePinPulled = false;
+    let grenadeThrowAnim = 0;
+    let localVelY = 0;
+    let spdMs = 0;
+    let onGround = true;
+
+    if (this.localSim) {
+      // TRUE 0ms LOCAL SINGLE-PLAYER LOOP (Synchronous tick + sub-frame interpolation)
+      if (this.localSim.state.phase === 'lobby') return;
+
+      this.simAccum += Math.min(0.50, Math.max(dt, this.lastSimDt));
+      let steps = 0;
+      const maxSteps = this.renderer?.isSoftwareWebGL() ? 32 : 10;
+      while (this.simAccum >= fixedDt && steps < maxSteps) {
+        steps++;
+        this.simAccum -= fixedDt;
+
+        for (const p of this.localSim.state.players) {
+          this.prevLocalPositions.set(p.id, { ...p.pos });
+        }
+
+        const cmd = this.input.sampleUserCmd(this.localSim.state.tick + 1, 0.5, overlayOpen);
         this.localSim.enqueueUserCmds(this.localPlayerId, [cmd]);
-      } else if (this.transport?.isOpen()) {
-        this.predictor.recordInput(cmd);
-        if (this.localPredictedPlayer && this.localPredictedPlayer.alive) {
-          const meSnap = this.latestSnapshot?.players.find((p) => p.id === this.localPlayerId);
-          const wMax =
-            (meSnap ? weaponRegistry.get(meSnap.weaponId)?.maxMoveSpeed : undefined) ??
-            ruleset.movement.ground.baseSpeed;
-          this.predictor.predictLocalStep(
-            this.localPredictedPlayer,
-            cmd,
-            fixedDt,
-            ruleset,
-            this.clientWorld,
-            wMax,
-            this.latestSnapshot?.phase === 'round_freeze',
+
+        const prevPhase: MatchPhase = this.localSim.state.phase;
+        const prevRound: number = this.localSim.state.roundNumber;
+        const { events } = this.localSim.stepTick();
+        this.handleSimEvents(events);
+
+        if (
+          this.localSim.state.roundNumber !== prevRound ||
+          events.some((e) => e.type === 'round_start')
+        ) {
+          const hLive = this.localSim.state.players.find((p) => p.id === this.localPlayerId);
+          if (hLive) {
+            this.input.setAngles(hLive.yaw, hLive.pitch);
+          }
+          for (const p of this.localSim.state.players) {
+            this.prevLocalPositions.set(p.id, { ...p.pos });
+          }
+        }
+
+        if (this.localSim.state.phase !== prevPhase) {
+          this.pushLocalRoomState();
+          if (
+            this.localSim.state.phase === 'post_match' &&
+            !this.replayAutoSaved &&
+            this.localSim.state.ruleset.global.rules.replayRecordingEnabled
+          ) {
+            this.replayAutoSaved = true;
+            void this.saveLocalReplaySnapshot();
+          }
+        }
+      }
+
+      snap = this.localSim.buildSnapshotPacket();
+      this.latestSnapshot = snap;
+      isLocal = true;
+      pingMs = 0;
+
+      const alpha = clamp(this.simAccum / fixedDt, 0, 1);
+      renderPlayers = snap.players.map((p) => {
+        const prev = this.prevLocalPositions.get(p.id);
+        let visPos = p.pos;
+        if (prev) {
+          const dx = p.pos.x - prev.x;
+          const dy = p.pos.y - prev.y;
+          const dz = p.pos.z - prev.z;
+          if (dx * dx + dy * dy + dz * dz < 9) {
+            visPos = {
+              x: prev.x + dx * alpha,
+              y: prev.y + dy * alpha,
+              z: prev.z + dz * alpha,
+            };
+          }
+        }
+        return {
+          id: p.id,
+          name: roster.find((r) => r.id === p.id)?.name ?? `P${p.id}`,
+          team: p.team,
+          alive: p.alive,
+          pos: visPos,
+          vel: p.vel,
+          yaw: p.id === this.localPlayerId ? this.input.yaw : p.yaw,
+          pitch: p.id === this.localPlayerId ? this.input.pitch : p.pitch,
+          cameraRollDeg: p.cameraRollDeg,
+          stance: p.stance,
+          weaponId: p.weaponId,
+          scopeLevel: p.scopeLevel,
+          reloadRemaining: p.reloadRemaining,
+          inspectRemaining: p.inspectRemaining,
+          silencerDetached: p.silencerDetached,
+        };
+      });
+
+      me = snap.players.find((p) => p.id === this.localPlayerId) ?? snap.players[0];
+      localPos = renderPlayers.find((p) => p.id === me?.id)?.pos ?? me?.pos ?? { x: 0, y: 0, z: 0 };
+      localStance = me?.stance ?? 'standing';
+
+      const meLive = this.localSim.state.players.find((p) => p.id === this.localPlayerId);
+      const activeRt = meLive ? getActiveWeaponRuntime(meLive) : null;
+      deployRemaining = activeRt?.deployRemaining ?? me?.deployRemaining ?? 0;
+      deployTotal = activeRt?.deployTotal ?? me?.deployTotal ?? 0;
+      reloadRemaining = activeRt?.reloadRemaining ?? me?.reloadRemaining ?? 0;
+      reloadTotal = activeRt?.reloadTotal ?? me?.reloadTotal ?? 0;
+      inspectRemaining = activeRt?.inspectRemaining ?? me?.inspectRemaining ?? 0;
+      silencerDetached = activeRt?.silencerDetached ?? me?.silencerDetached ?? false;
+      burstModeEnabled = activeRt?.burstModeEnabled ?? false;
+      meleeSwingCount = activeRt?.meleeSwingCount ?? me?.meleeSwingCount ?? 0;
+      lastMeleeHeavy = activeRt?.lastMeleeHeavy ?? me?.lastMeleeHeavy ?? false;
+      grenadePinPulled = meLive?.grenadePinPulled ?? me?.grenadePinPulled ?? false;
+      grenadeThrowAnim = meLive?.grenadeThrowAnim ?? me?.grenadeThrowAnim ?? 0;
+      localVelY = meLive?.vel.y ?? me?.vel.y ?? 0;
+      spdMs = meLive ? lengthXZ(meLive.vel) : me ? lengthXZ(me.vel) : 0;
+      onGround = meLive?.onGround ?? me?.onGround ?? true;
+    } else {
+      // REMOTE ONLINE MULTIPLAYER LOOP (Client-Side Prediction + 38ms Entity Interpolation)
+      this.simAccum += dt;
+      while (this.simAccum >= fixedDt) {
+        this.simAccum -= fixedDt;
+        const curTick = this.latestSnapshot?.tick ?? 0;
+        const cmd = this.input.sampleUserCmd(curTick + 1, 0.5, overlayOpen);
+
+        if (this.transport?.isOpen()) {
+          this.predictor.recordInput(cmd);
+          if (this.localPredictedPlayer && this.localPredictedPlayer.alive) {
+            const meSnap = this.latestSnapshot?.players.find((p) => p.id === this.localPlayerId);
+            const wMax =
+              (meSnap ? weaponRegistry.get(meSnap.weaponId)?.maxMoveSpeed : undefined) ??
+              ruleset.movement.ground.baseSpeed;
+            this.predictor.predictLocalStep(
+              this.localPredictedPlayer,
+              cmd,
+              fixedDt,
+              ruleset,
+              this.clientWorld,
+              wMax,
+              this.latestSnapshot?.phase === 'round_freeze',
+            );
+          }
+          const batch = this.predictor.getRedundantBatch(3);
+          this.transport.sendUnreliable(
+            encodeClientMessage({ type: MSG.USER_CMD_BATCH, cmds: batch }),
           );
         }
-        const batch = this.predictor.getRedundantBatch(3);
-        this.transport.sendUnreliable(
-          encodeClientMessage({ type: MSG.USER_CMD_BATCH, cmds: batch }),
-        );
       }
+
+      const interp = this.interpolator.sampleInterpolated(nowMs);
+      const latestSnap = interp.latest ?? this.latestSnapshot;
+      if (!latestSnap) return;
+      snap = latestSnap;
+
+      me = snap.players.find((p) => p.id === this.localPlayerId) ?? snap.players[0];
+      const errOff = this.predictor.decayVisualError(dt);
+
+      localPos =
+        this.localPredictedPlayer && me?.alive
+          ? {
+              x: this.localPredictedPlayer.pos.x + errOff.x,
+              y: this.localPredictedPlayer.pos.y + errOff.y,
+              z: this.localPredictedPlayer.pos.z + errOff.z,
+            }
+          : me?.pos ?? { x: 0, y: 0, z: 0 };
+      localStance =
+        this.localPredictedPlayer && me?.alive
+          ? this.localPredictedPlayer.stance
+          : me?.stance ?? 'standing';
+
+      renderPlayers = interp.players.map((p) => ({
+        id: p.id,
+        name: roster.find((r) => r.id === p.id)?.name ?? `P${p.id}`,
+        team: p.team,
+        alive: p.alive,
+        pos: p.id === this.localPlayerId ? localPos : p.pos,
+        vel: p.vel,
+        yaw: p.id === this.localPlayerId ? this.input.yaw : p.yaw,
+        pitch: p.id === this.localPlayerId ? this.input.pitch : p.pitch,
+        cameraRollDeg: p.cameraRollDeg,
+        stance: p.id === this.localPlayerId ? localStance : p.stance,
+        weaponId: p.weaponId,
+        scopeLevel: p.scopeLevel,
+        reloadRemaining: p.reloadRemaining,
+        inspectRemaining: p.inspectRemaining,
+        silencerDetached: p.silencerDetached,
+      }));
+
+      deployRemaining = me?.deployRemaining ?? 0;
+      deployTotal = me?.deployTotal ?? 0;
+      reloadRemaining = me?.reloadRemaining ?? 0;
+      reloadTotal = me?.reloadTotal ?? 0;
+      inspectRemaining = me?.inspectRemaining ?? 0;
+      silencerDetached = me?.silencerDetached ?? false;
+      meleeSwingCount = me?.meleeSwingCount ?? 0;
+      lastMeleeHeavy = me?.lastMeleeHeavy ?? false;
+      grenadePinPulled = me?.grenadePinPulled ?? false;
+      grenadeThrowAnim = me?.grenadeThrowAnim ?? 0;
+      localVelY = this.localPredictedPlayer?.vel.y ?? me?.vel.y ?? 0;
+      spdMs =
+        this.localPredictedPlayer && me?.alive
+          ? lengthXZ(this.localPredictedPlayer.vel)
+          : me
+            ? lengthXZ(me.vel)
+            : 0;
+      onGround = this.localPredictedPlayer ? this.localPredictedPlayer.onGround : me?.onGround ?? true;
+      pingMs = me?.pingMs ?? 0;
     }
-
-    // Interpolate remote entities & render
-    const interp = this.interpolator.sampleInterpolated(nowMs);
-    const snap = interp.latest ?? this.latestSnapshot;
-    if (!snap) return;
-
-    const me = snap.players.find((p) => p.id === this.localPlayerId) ?? snap.players[0];
-    const roster = app.roomState?.roster ?? [];
-    const errOff = !this.localSim ? this.predictor.decayVisualError(dt) : { x: 0, y: 0, z: 0 };
-
-    const localPos =
-      !this.localSim && this.localPredictedPlayer && me?.alive
-        ? {
-            x: this.localPredictedPlayer.pos.x + errOff.x,
-            y: this.localPredictedPlayer.pos.y + errOff.y,
-            z: this.localPredictedPlayer.pos.z + errOff.z,
-          }
-        : me?.pos ?? { x: 0, y: 0, z: 0 };
-    const localStance =
-      !this.localSim && this.localPredictedPlayer && me?.alive
-        ? this.localPredictedPlayer.stance
-        : me?.stance ?? 'standing';
-
-    const renderPlayers: RenderPlayerInput[] = interp.players.map((p) => ({
-      id: p.id,
-      name: roster.find((r) => r.id === p.id)?.name ?? `P${p.id}`,
-      team: p.team,
-      alive: p.alive,
-      pos: p.id === this.localPlayerId ? localPos : p.pos,
-      vel: p.vel,
-      yaw: p.id === this.localPlayerId ? this.input.yaw : p.yaw,
-      pitch: p.id === this.localPlayerId ? this.input.pitch : p.pitch,
-      cameraRollDeg: p.cameraRollDeg,
-      stance: p.id === this.localPlayerId ? localStance : p.stance,
-      weaponId: p.weaponId,
-      scopeLevel: p.scopeLevel,
-      reloadRemaining: p.reloadRemaining,
-    }));
 
     const eyePos = me
       ? {
@@ -1040,17 +1258,52 @@ export class GameClient {
             ruleset.global.visuals.fovMax,
           );
 
+    const wDef = me ? weaponRegistry.get(me.weaponId) : null;
     if (me && me.scopeLevel > 0) {
-      const def = weaponRegistry.get(me.weaponId);
-      const levels = def?.altFire.scopeFovLevels;
+      const levels = wDef?.altFire.scopeFovLevels;
       if (levels && levels[me.scopeLevel - 1]) {
         fovDeg = levels[me.scopeLevel - 1];
+      } else if (wDef?.altFire.adsFov) {
+        fovDeg = wDef.altFire.adsFov;
       }
     }
 
     const camYaw = me?.alive ? this.input.yaw : me?.yaw ?? this.input.yaw;
     const camPitch = me?.alive ? this.input.pitch : me?.pitch ?? this.input.pitch;
     this.audio.updateListener(eyePos, camYaw);
+
+    const lookDelta = this.input.consumeLookDelta();
+    const viewmodelAnim: ViewmodelAnimInput = {
+      weaponId: me?.weaponId ?? 'cs2_ak47',
+      team: me?.team ?? 'T',
+      speed: spdMs,
+      onGround,
+      velY: localVelY,
+      stance: localStance,
+      aimDeltaX: lookDelta.dx,
+      aimDeltaY: lookDelta.dy,
+      reloading: reloadRemaining > 0,
+      reloadRemaining,
+      reloadTotal,
+      deployRemaining,
+      deployTotal,
+      inspectRemaining,
+      silencerDetached,
+      meleeSwingCount,
+      lastMeleeHeavy,
+      grenadePinPulled,
+      grenadeThrowAnim,
+      shotCount: this.localShotCounter,
+    };
+
+    const scopeMode: HudState['scopeMode'] =
+      wDef?.altFire.kind === 'dual_scope'
+        ? 'sniper'
+        : wDef?.altFire.kind === 'ads_zoom'
+          ? 'ads'
+          : 'none';
+
+    const showViewmodel = !!me?.alive && me.scopeLevel === 0;
 
     this.renderer.renderFrame({
       dt,
@@ -1067,12 +1320,13 @@ export class GameClient {
         rollDeg: me?.cameraRollDeg ?? 0,
         hidePlayerId: me?.id ?? null,
         fovDeg,
-        showViewmodel: !!me?.alive && me.scopeLevel === 0,
+        showViewmodel,
         viewmodelWeaponId: me?.weaponId ?? 'cs2_ak47',
-        viewmodelSpeed: me ? lengthXZ(me.vel) : 0,
-        viewmodelReloading: (me?.reloadRemaining ?? 0) > 0,
+        viewmodelSpeed: spdMs,
+        viewmodelReloading: reloadRemaining > 0,
         aimPunchPitchDeg: me?.aimPunchPitchDeg ?? 0,
         aimPunchYawDeg: me?.aimPunchYawDeg ?? 0,
+        viewmodelAnim,
       },
     });
 
@@ -1080,14 +1334,19 @@ export class GameClient {
     this.hitmarkerAlpha = Math.max(0, this.hitmarkerAlpha - dt * 3.5);
     this.killfeed = this.killfeed.filter((k) => k.expiresAtMs > nowMs);
 
-    const wDef = me ? weaponRegistry.get(me.weaponId) : null;
     const maxSpd = wDef?.maxMoveSpeed ?? 5.46;
-    const spdMs =
-      !this.localSim && this.localPredictedPlayer && me?.alive
-        ? lengthXZ(this.localPredictedPlayer.vel)
-        : me
-          ? lengthXZ(me.vel)
-          : 0;
+    const weaponLabel =
+      wDef?.name ??
+      (me?.weaponId === 'cs2_hegrenade'
+        ? i18n('高爆手雷', 'HE Grenade')
+        : me?.weaponId === 'cs2_flashbang'
+          ? i18n('闪光震撼弹', 'Flashbang')
+          : me?.weaponId === 'cs2_smoke'
+            ? i18n('烟雾弹', 'Smoke Grenade')
+            : me?.weaponId === 'cs2_molotov'
+              ? i18n('燃烧瓶', 'Molotov')
+              : 'AK-47');
+
     const hudState: HudState = {
       phase: snap.phase,
       roundNumber: snap.roundNumber,
@@ -1101,15 +1360,22 @@ export class GameClient {
       alive: me?.alive ?? false,
       team: me?.team ?? 'T',
       weaponId: me?.weaponId ?? 'cs2_ak47',
-      weaponName: wDef?.name ?? 'AK-47',
+      weaponName: weaponLabel,
       magAmmo: me?.magAmmo ?? 0,
       reserveAmmo: me?.reserveAmmo ?? 0,
-      reloading: (me?.reloadRemaining ?? 0) > 0,
+      reloading: reloadRemaining > 0,
+      reloadRemaining,
+      reloadTotal,
+      deployRemaining,
       scopeLevel: me?.scopeLevel ?? 0,
+      scopeMode,
+      silencerDetached,
+      burstModeEnabled,
+      grenadePinPulled,
       flashAlpha: me ? clamp(me.flashBlindRemaining / 1.4, 0, 1) : 0,
       speedMs: spdMs,
       speedUnits: spdMs / 0.0254,
-      onGround: !this.localSim && this.localPredictedPlayer ? this.localPredictedPlayer.onGround : me?.onGround ?? true,
+      onGround,
       accurateMove: spdMs <= maxSpd * 0.34,
       spreadRad: me?.inaccuracyTotal ?? 0,
       aimPunchPitchDeg: me?.aimPunchPitchDeg ?? 0,
@@ -1120,12 +1386,22 @@ export class GameClient {
       hitmarkerHeadshot: this.hitmarkerHeadshot,
       scoreboardHeld: this.input.scoreboardHeld,
       pointerLocked: this.input.pointerLocked,
+      isLocal,
+      pingMs,
+      localYaw: camYaw,
+      localPos,
+      mapId: ruleset.map.selection.mapId,
       players: snap.players,
       killfeed: [...this.killfeed],
     };
 
-    for (const sub of this.hudSubscribers) {
-      sub(hudState);
+    const hudKey = `${hudState.phase}_${hudState.roundNumber}_${Math.ceil(hudState.phaseRemainingSec)}_${hudState.scoreT}_${hudState.scoreCT}_${hudState.weaponId}_${hudState.magAmmo}_${hudState.hp}_${hudState.alive ? 1 : 0}`;
+    if (hudKey !== this.lastHudKey || nowMs - this.lastHudPushMs >= 66) {
+      this.lastHudKey = hudKey;
+      this.lastHudPushMs = nowMs;
+      for (const sub of this.hudSubscribers) {
+        sub(hudState);
+      }
     }
   }
 }

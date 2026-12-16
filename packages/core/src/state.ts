@@ -21,8 +21,11 @@ export interface ActiveWeaponRuntime {
   reserveAmmo: number;
   fireCooldown: number;
   reloadRemaining: number;
+  reloadTotal: number;
   deployRemaining: number;
+  deployTotal: number;
   scopeLevel: number; // 0 = unscoped, 1 = zoom1, 2 = zoom2
+  silencerDetached: boolean;
   burstRemaining: number;
   burstTimer: number;
   burstModeEnabled: boolean;
@@ -34,6 +37,8 @@ export interface ActiveWeaponRuntime {
   inaccuracyLand: number;
   shotSeq: number;
   inspectRemaining: number;
+  meleeSwingCount: number;
+  lastMeleeHeavy: boolean;
 }
 
 export interface GrenadeInventory {
@@ -111,6 +116,9 @@ export interface PlayerState {
   secondaryWeapon: ActiveWeaponRuntime | null;
   meleeWeapon: ActiveWeaponRuntime;
   grenades: GrenadeInventory;
+  grenadePinPulled: boolean;
+  grenadePullTime: number;
+  grenadeThrowAnim: number;
 
   // Stats
   kills: number;
@@ -209,6 +217,32 @@ export type SimEvent =
       weaponId: string;
     }
   | {
+      type: 'shell_insert';
+      tick: number;
+      playerId: number;
+      weaponId: string;
+    }
+  | {
+      type: 'weapon_deploy';
+      tick: number;
+      playerId: number;
+      weaponId: string;
+    }
+  | {
+      type: 'silencer_toggle';
+      tick: number;
+      playerId: number;
+      weaponId: string;
+      detached: boolean;
+    }
+  | {
+      type: 'melee_swing';
+      tick: number;
+      playerId: number;
+      heavy: boolean;
+      hit: boolean;
+    }
+  | {
       type: 'grenade_throw';
       tick: number;
       playerId: number;
@@ -293,8 +327,11 @@ export function createDefaultWeaponRuntime(
     reserveAmmo: reserveSize,
     fireCooldown: 0,
     reloadRemaining: 0,
+    reloadTotal: 0,
     deployRemaining: 0,
+    deployTotal: 0,
     scopeLevel: 0,
+    silencerDetached: false,
     burstRemaining: 0,
     burstTimer: 0,
     burstModeEnabled: false,
@@ -306,5 +343,7 @@ export function createDefaultWeaponRuntime(
     inaccuracyLand: 0,
     shotSeq: 0,
     inspectRemaining: 0,
+    meleeSwingCount: 0,
+    lastMeleeHeavy: false,
   };
 }

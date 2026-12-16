@@ -18,6 +18,13 @@ export class InputController {
   private wheelJumpPending = false;
   private pendingSlot = 255;
   private newDirPress = false;
+  private fireLatch = false;
+  private altLatch = false;
+  private jumpLatch = false;
+  private reloadLatch = false;
+  private inspectLatch = false;
+  private lastYawDelta = 0;
+  private lastPitchDelta = 0;
   private seq = 0;
 
   yaw = 0;
@@ -65,7 +72,35 @@ export class InputController {
     this.canvas = null;
     this.keys.clear();
     this.mouseButtons = 0;
+    this.clearLatches();
     this.pointerLocked = false;
+  }
+
+  private clearLatches(): void {
+    this.fireLatch = false;
+    this.altLatch = false;
+    this.jumpLatch = false;
+    this.reloadLatch = false;
+    this.inspectLatch = false;
+    this.wheelJumpPending = false;
+    this.newDirPress = false;
+    this.lastYawDelta = 0;
+    this.lastPitchDelta = 0;
+  }
+
+  setAngles(yaw: number, pitch = 0): void {
+    this.yaw = yaw;
+    this.pitch = clamp(pitch, -MAX_PITCH_RAD, MAX_PITCH_RAD);
+    this.lastYawDelta = 0;
+    this.lastPitchDelta = 0;
+  }
+
+  consumeLookDelta(): { dx: number; dy: number } {
+    const dx = this.lastYawDelta;
+    const dy = this.lastPitchDelta;
+    this.lastYawDelta = 0;
+    this.lastPitchDelta = 0;
+    return { dx, dy };
   }
 
   requestLock(): void {
@@ -108,12 +143,14 @@ export class InputController {
     if (!this.pointerLocked) {
       this.keys.clear();
       this.mouseButtons = 0;
+      this.clearLatches();
     }
     this.callbacks.onPointerLockChange?.(this.pointerLocked);
   }
 
   private onKeyDown(e: KeyboardEvent): void {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    if (e.repeat) return;
     const kb = useSettingsStore.getState().keybinds;
 
     if (e.code === kb.buyMenu) {
@@ -143,6 +180,10 @@ export class InputController {
       ) {
         this.newDirPress = true;
       }
+      if (e.code === kb.jump) this.jumpLatch = true;
+      if (e.code === kb.reload) this.reloadLatch = true;
+      if (e.code === kb.inspect) this.inspectLatch = true;
+
       if (e.code === kb.quickSwitch) {
         this.callbacks.onQuickSwitch?.();
       } else if (e.code === 'Digit1') {
@@ -182,8 +223,14 @@ export class InputController {
 
   private onMouseDown(e: MouseEvent): void {
     if (!this.pointerLocked) return;
-    if (e.button === 0) this.mouseButtons |= 1;
-    if (e.button === 2) this.mouseButtons |= 2;
+    if (e.button === 0) {
+      this.mouseButtons |= 1;
+      this.fireLatch = true;
+    }
+    if (e.button === 2) {
+      this.mouseButtons |= 2;
+      this.altLatch = true;
+    }
   }
 
   private onMouseUp(e: MouseEvent): void {
@@ -196,8 +243,12 @@ export class InputController {
     const s = useSettingsStore.getState();
     const degPerCount = GAME_YAW_DEG_PER_COUNT[s.sensGame] * s.sensValue;
     const radPerCount = degPerCount * DEG_TO_RAD;
-    this.yaw -= e.movementX * radPerCount;
-    this.pitch = clamp(this.pitch - e.movementY * radPerCount, -MAX_PITCH_RAD, MAX_PITCH_RAD);
+    const dx = -e.movementX * radPerCount;
+    const dy = -e.movementY * radPerCount;
+    this.yaw += dx;
+    this.pitch = clamp(this.pitch + dy, -MAX_PITCH_RAD, MAX_PITCH_RAD);
+    this.lastYawDelta += dx;
+    this.lastPitchDelta += dy;
   }
 
   private onWheel(e: WheelEvent): void {
@@ -217,6 +268,11 @@ export class InputController {
     this.seq++;
 
     if (activeUiOverlay) {
+      this.fireLatch = false;
+      this.altLatch = false;
+      this.jumpLatch = false;
+      this.reloadLatch = false;
+      this.inspectLatch = false;
       this.wheelJumpPending = false;
       this.newDirPress = false;
       const slot = this.pendingSlot;
@@ -240,18 +296,23 @@ export class InputController {
     const side = (this.keys.has(kb.right) ? 1 : 0) - (this.keys.has(kb.left) ? 1 : 0);
 
     let buttons = 0;
-    if (this.keys.has(kb.jump) || this.wheelJumpPending) buttons |= BUTTON.JUMP;
+    if (this.keys.has(kb.jump) || this.wheelJumpPending || this.jumpLatch) buttons |= BUTTON.JUMP;
     if (this.keys.has(kb.crouch)) buttons |= BUTTON.CROUCH;
     if (this.keys.has(kb.walk)) buttons |= BUTTON.WALK;
     if (this.keys.has(kb.sprint)) buttons |= BUTTON.SPRINT;
-    if (this.mouseButtons & 1) buttons |= BUTTON.FIRE;
-    if (this.mouseButtons & 2) buttons |= BUTTON.ALT_FIRE;
-    if (this.keys.has(kb.reload)) buttons |= BUTTON.RELOAD;
-    if (this.keys.has(kb.inspect)) buttons |= BUTTON.INSPECT;
+    if ((this.mouseButtons & 1) || this.fireLatch) buttons |= BUTTON.FIRE;
+    if ((this.mouseButtons & 2) || this.altLatch) buttons |= BUTTON.ALT_FIRE;
+    if (this.keys.has(kb.reload) || this.reloadLatch) buttons |= BUTTON.RELOAD;
+    if (this.keys.has(kb.inspect) || this.inspectLatch) buttons |= BUTTON.INSPECT;
 
     const slot = this.pendingSlot;
     this.pendingSlot = 255;
     this.wheelJumpPending = false;
+    this.fireLatch = false;
+    this.altLatch = false;
+    this.jumpLatch = false;
+    this.reloadLatch = false;
+    this.inspectLatch = false;
     const hasNewDir = this.newDirPress;
     this.newDirPress = false;
 

@@ -31,6 +31,8 @@ export function useI18n() {
 export function getPresetLabel(lang: Language, id: string, fallbackName: string): string {
   if (lang === 'en-US') return fallbackName;
   switch (id) {
+    case 'cs2_cargo_ship':
+      return 'CS2 运输船经典对枪';
     case 'cs2_duel_1v1':
       return 'CS2 1v1 枪法单挑';
     case 'cs2_competitive':
@@ -55,6 +57,8 @@ export function getMapLabel(lang: Language, id: string, fallbackName: string): s
   switch (id) {
     case 'aim_redline_duel':
       return '红线对枪靶场 (aim_redline_duel)';
+    case 'cargo_ship':
+      return '运输船 (cargo_ship)';
     case 'duel_warehouse':
       return '战术仓库 (duel_warehouse)';
     default:

@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useState } from 'react';
 import type { BotDifficulty } from '@duel/net';
 import {
   PRESETS,
+  PRESET_CS2_CARGO_SHIP,
   PRESET_CS2_DUEL_1V1,
   PRESET_CS2_SANDBOX,
   getPresetById,
 } from '@duel/presets';
 import {
+  Anchor,
   Crosshair,
   Film,
   Globe,
@@ -37,10 +39,10 @@ const BOT_VALUES: BotDifficulty[] = ['static', 'strafe', 'duel_easy', 'duel_norm
 export const MainMenu: React.FC = () => {
   const app = useAppStore();
   const { lang, isZh, t } = useI18n();
-  const [selectedPresetId, setSelectedPresetId] = useState(PRESET_CS2_DUEL_1V1.id);
+  const [selectedPresetId, setSelectedPresetId] = useState(PRESET_CS2_CARGO_SHIP.id);
   const [botDifficulty, setBotDifficulty] = useState<BotDifficulty>('duel_normal');
   const [onlineRoomName, setOnlineRoomName] = useState(() =>
-    isZh ? 'CS2 1v1 单挑房' : 'CS2 1v1 Duel Arena',
+    isZh ? 'CS2 运输船对战房' : 'CS2 Cargo Ship Arena',
   );
   const [isPublicRoom, setIsPublicRoom] = useState(true);
   const [joinCode, setJoinCode] = useState('');
@@ -77,7 +79,12 @@ export const MainMenu: React.FC = () => {
   }, [app]);
 
   useEffect(() => {
-    void fetchPublicRooms();
+    const isLocalClientOnly =
+      ['127.0.0.1', 'localhost'].includes(window.location.hostname) &&
+      window.location.port !== '8787';
+    if (!isLocalClientOnly) {
+      void fetchPublicRooms();
+    }
 
     const params = new URLSearchParams(window.location.search);
     const roomParam = params.get('room');
@@ -108,6 +115,18 @@ export const MainMenu: React.FC = () => {
   }, []);
 
   const selectedPreset = getPresetById(selectedPresetId);
+
+  const handleCargoShip = async () => {
+    setBusyAction(t('正在启动 CS2 运输船 3v3 战斗...', 'Launching CS2 Cargo Ship (3v3)...'));
+    try {
+      await gameClient.startLocalRoom(PRESET_CS2_CARGO_SHIP, botDifficulty, true, {
+        allies: 2,
+        enemies: 3,
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const handleQuickDuel = async () => {
     setBusyAction(t('正在启动 CS2 1v1 单挑...', 'Starting CS2 1v1 Duel...'));
@@ -240,14 +259,17 @@ export const MainMenu: React.FC = () => {
           {/* Left Column: Instant Play & Local Room */}
           <div className="lg:col-span-7 space-y-5">
             {/* Hero Quick Duel Card */}
-            <div className="bg-zinc-900/90 border border-zinc-800 rounded-2xl p-6 space-y-5 shadow-2xl">
+            <div className="bg-zinc-900/90 border border-zinc-800 rounded-2xl p-6 space-y-4 shadow-2xl">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="text-[11px] font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
-                    <Swords className="w-3.5 h-3.5" /> {t('CS2 原子级单挑 MVP', 'CS2 Atomic Duel MVP')}
+                    <Swords className="w-3.5 h-3.5" /> {t('CS2 完整复刻版 · 22 全武器', 'CS2 Full Replication · 22 Weapons')}
+                    <span className="ml-1 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-mono">
+                      0ms LOCAL ENGINE
+                    </span>
                   </div>
                   <h2 className="text-xl font-bold text-zinc-50 mt-0.5">
-                    {t('单机回环秒开 或 创建自定义房间', 'Play Offline Loopback or Configure Custom Room')}
+                    {t('单机本地 0 延迟秒开 或 全球边缘联机对战', 'Zero-Latency Local Singleplayer or Global Edge Multiplayer')}
                   </h2>
                 </div>
                 <div className="flex items-center gap-2 text-xs">
@@ -266,20 +288,40 @@ export const MainMenu: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <button
+                  disabled={!!busyAction}
+                  onClick={() => void handleCargoShip()}
+                  className="group text-left p-4 rounded-xl bg-gradient-to-br from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-zinc-950 transition shadow-lg shadow-amber-500/20"
+                >
+                  <div className="flex items-center justify-between font-black text-sm">
+                    <span className="flex items-center gap-1.5">
+                      <Anchor className="w-4 h-4" />
+                      {t('CS2 运输船经典对战', 'CS2 Cargo Ship 3v3')}
+                    </span>
+                    <Play className="w-4 h-4 fill-current" />
+                  </div>
+                  <p className="text-[11px] text-zinc-950/85 mt-1.5 font-medium leading-snug">
+                    {t(
+                      '52×28m 运输船甲板 · 全 22 把 CS2 武器自由装备 · 天桥集装箱攻防 · 0ms 本地直驱',
+                      '52×28m freighter deck · All 22 CS2 weapons · Containers, catwalks & 0ms local sim.',
+                    )}
+                  </p>
+                </button>
+
                 <button
                   disabled={!!busyAction}
                   onClick={() => void handleQuickDuel()}
-                  className="group text-left p-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 transition shadow-lg shadow-amber-500/15"
+                  className="text-left p-4 rounded-xl bg-zinc-950 hover:bg-zinc-800/80 border border-amber-500/40 text-zinc-100 transition"
                 >
-                  <div className="flex items-center justify-between font-black text-sm">
-                    <span>{t('快速开始 CS2 1v1 单挑', 'Quick CS2 1v1 Duel')}</span>
+                  <div className="flex items-center justify-between font-bold text-sm text-amber-300">
+                    <span>{t('CS2 1v1 红线单挑', 'CS2 1v1 Redline')}</span>
                     <Play className="w-4 h-4 fill-current" />
                   </div>
-                  <p className="text-[11px] text-zinc-900/80 mt-1 font-medium">
+                  <p className="text-[11px] text-zinc-400 mt-1.5 leading-snug">
                     {t(
-                      '红线图 9 胜赛制 · 反向急停 · AK/AWP/沙鹰 · 闪烟雷火 · 完整经济买枪系统',
-                      'Instant first-to-9 duel on aim_redline_duel • Counter-strafe, AK/AWP/Deagle, 4 Grenades, Round Economy.',
+                      '红线图抢 9 胜 · 反向急停 · 经济买枪 · 闪烟雷火道具博弈',
+                      'First-to-9 duel on aim_redline_duel · Counter-strafe, grenades & round economy.',
                     )}
                   </p>
                 </button>
@@ -290,13 +332,13 @@ export const MainMenu: React.FC = () => {
                   className="text-left p-4 rounded-xl bg-zinc-950 hover:bg-zinc-800/80 border border-zinc-700 text-zinc-100 transition"
                 >
                   <div className="flex items-center justify-between font-bold text-sm text-sky-300">
-                    <span>{t('CS2 靶场与穿墙实验室', 'CS2 Sandbox & Wallbang Lab')}</span>
+                    <span>{t('靶场与穿墙实验室', 'Sandbox & Wallbang')}</span>
                     <Sparkles className="w-4 h-4" />
                   </div>
-                  <p className="text-[11px] text-zinc-400 mt-1">
+                  <p className="text-[11px] text-zinc-400 mt-1.5 leading-snug">
                     {t(
-                      '战术仓库无限 $16,000 经济 · L1 可破坏玻璃/木板 · 自由对枪拉扯练习',
-                      '$16,000 economy on duel_warehouse • Destructible glass/crates, infinite warm-up duel drills.',
+                      '战术仓库无限 $16,000 · L1 可破坏玻璃/木板 · 弹道练习',
+                      'Free loadout on duel_warehouse · Destructible glass/crates & recoil drills.',
                     )}
                   </p>
                 </button>
