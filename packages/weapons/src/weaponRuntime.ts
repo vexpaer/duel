@@ -30,6 +30,8 @@ import { getMaterialProps } from '@duel/world';
 import { weaponRegistry, type WeaponDefinition } from './interfaces';
 import { applyHitReactionToTarget, computeCS2HitDamage } from './damage';
 
+export const WEAPON_INSPECT_SECONDS = 1.6;
+
 export interface WeaponStepContext {
   player: PlayerState;
   allPlayers: PlayerState[];
@@ -117,6 +119,7 @@ export function stepWeaponRuntime(ctx: WeaponStepContext): WeaponStepOutput {
       if (curRt) {
         curRt.reloadRemaining = 0;
         curRt.reloadTotal = 0;
+        curRt.inspectRemaining = 0;
         curRt.scopeLevel = 0;
         curRt.burstRemaining = 0;
       }
@@ -197,8 +200,8 @@ export function stepWeaponRuntime(ctx: WeaponStepContext): WeaponStepOutput {
     }
   }
 
-  if (inspectPressed && runtime.reloadRemaining === 0 && runtime.scopeLevel === 0) {
-    runtime.inspectRemaining = 1.6;
+  if (inspectPressed && runtime.deployRemaining === 0 && runtime.reloadRemaining === 0 && runtime.scopeLevel === 0) {
+    runtime.inspectRemaining = WEAPON_INSPECT_SECONDS;
   }
 
   // Start reload manually or on empty trigger

@@ -33,6 +33,8 @@ import {
 import { AssetLibrary } from './visuals/AssetLibrary';
 import { buildWeaponRig, type WeaponRig } from './visuals/WeaponModels';
 import { setWeaponTextureAnisotropy } from './visuals/WeaponTextures';
+import { weaponRegistry } from '@duel/weapons';
+import { ViewmodelLight } from './visuals/ViewmodelLight';
 import { ViewmodelAnimator } from './visuals/ViewmodelAnimator';
 import {
   createCharacterRigV2,
@@ -136,6 +138,7 @@ export class FpsRenderer {
   private sunLight = new THREE.DirectionalLight(0xfff5e0, 2.55);
   private fillLight = new THREE.DirectionalLight(0xcfe4ff, 0.82);
 
+  private vmLight = new ViewmodelLight();
   private vmAmbient = new THREE.AmbientLight(0xffffff, 0.36);
   private vmKeyLight = new THREE.DirectionalLight(0xfff3de, 1.35);
   private vmRimLight = new THREE.DirectionalLight(0xbcd8f5, 0.32);
@@ -237,6 +240,18 @@ export class FpsRenderer {
     );
 
     this.vmKeyLight.position.set(1.8, 2.6, 1.4);
+    this.vmKeyLight.castShadow = !this.isSoftwareRenderer && this.shadowsEnabled;
+    this.vmKeyLight.target.position.set(0, -0.10, -0.45);
+    this.viewmodelScene.add(this.vmKeyLight.target);
+    const handShadow = this.vmKeyLight.shadow;
+    handShadow.mapSize.set(512, 512);
+    handShadow.camera.left = handShadow.camera.bottom = -0.76;
+    handShadow.camera.right = handShadow.camera.top = 0.76;
+    handShadow.camera.near = 3.5;
+    handShadow.camera.far = 6.5;
+    handShadow.camera.updateProjectionMatrix();
+    handShadow.normalBias = 0.0016;
+    handShadow.bias = -0.00028;
     this.vmRimLight.position.set(-2.2, 1.2, -1.8);
     this.viewmodelScene.add(this.vmAmbient, this.vmKeyLight, this.vmRimLight, this.viewmodelPivot);
 
@@ -285,7 +300,6 @@ export class FpsRenderer {
           this.renderer.shadowMap.needsUpdate = true;
         }
       }
-      this.currentViewmodelKey = '';
       for (const [id, r] of this.playerRigs) {
         if (!r.isGlb) {
           this.worldScene.remove(r.root);
@@ -359,6 +373,7 @@ export class FpsRenderer {
       this.shadowsEnabled = opts.shadows;
       this.renderer.shadowMap.enabled = opts.shadows;
       this.sunLight.castShadow = opts.shadows;
+      this.vmKeyLight.castShadow = !this.isSoftwareRenderer && opts.shadows;
       if (opts.shadows) this.renderer.shadowMap.needsUpdate = true;
     }
   }
@@ -391,6 +406,8 @@ export class FpsRenderer {
     this.worldScene.environment = this.isSoftwareRenderer ? null : skyEnv.envMap;
     this.worldScene.environmentIntensity = packId === 'tactical_pbr' ? 0.58 : 1;
     this.viewmodelScene.environment = skyEnv.envMap;
+    this.currentViewmodelKey = '';
+    this.vmKeyLight.color.set(skyEnv.sunColorHex);
 
     const hemiBoost = this.isSoftwareRenderer ? 1.45 : 1.0;
     const ambBoost = this.isSoftwareRenderer ? 1.35 : 1.0;
@@ -967,7 +984,10 @@ export class FpsRenderer {
         !this.viewmodelRig ||
         (!this.viewmodelRig.isGlb && vmGlbReady)
       ) {
-        if (this.viewmodelRig) this.viewmodelPivot.remove(this.viewmodelRig.root);
+        if (this.viewmodelRig) {
+          this.viewmodelPivot.remove(this.viewmodelRig.root);
+          this.viewmodelRig.surface?.dispose();
+        }
         this.viewmodelRig = buildWeaponRig(
           cameraPose.viewmodelWeaponId,
           true,
@@ -985,13 +1005,24 @@ export class FpsRenderer {
 
       // Sync viewmodel lighting & HDR reflections to world camera orientation
       this._vmInvQ.copy(this.worldCamera.quaternion).invert();
-      const sunDir = this.skyEnv?.sunDirection;
-      if (sunDir) {
-        this._vmSunVec.copy(sunDir).applyQuaternion(this._vmInvQ).multiplyScalar(5);
-        this.vmKeyLight.position.copy(this._vmSunVec);
+      if (this.skyEnv) {
+        const sky = this.skyEnv;
+        const lit = this.vmLight.sample(world, this.worldCamera.position,
+          this.worldCamera.quaternion, sky.sunDirection, dt);
+        this._vmSunVec.copy(sky.sunDirection).applyQuaternion(this._vmInvQ).multiplyScalar(5);
+        this.vmKeyLight.position.copy(this._vmSunVec).add(this.vmKeyLight.target.position);
+        this.vmKeyLight.intensity = sky.sunIntensity * 0.90 * lit;
+        this.vmAmbient.intensity = sky.ambientIntensity * (1.17 + 0.23 * lit);
+        this.vmRimLight.intensity = sky.hemiIntensity * (0.55 + 0.46 * lit);
+        const reflections = 0.59 + 0.41 * lit;
+        this.viewmodelScene.environmentIntensity = reflections;
+        this.viewmodelScene.environmentRotation.setFromQuaternion(this._vmInvQ);
+        this.viewmodelRig.surface?.updateEnvironment(this.viewmodelScene.environmentRotation, reflections);
       }
-      this.viewmodelScene.environmentRotation.setFromQuaternion(this._vmInvQ);
 
+      const followed = !cameraPose.viewmodelAnim
+        ? players.find(p => p.id === cameraPose.hidePlayerId)
+        : undefined;
       const animState: ViewmodelAnimInput = cameraPose.viewmodelAnim ?? {
         weaponId: cameraPose.viewmodelWeaponId,
         team: localTeam,
@@ -1002,8 +1033,10 @@ export class FpsRenderer {
         aimDeltaX: 0,
         aimDeltaY: 0,
         reloading: cameraPose.viewmodelReloading,
-        reloadRemaining: cameraPose.viewmodelReloading ? 1.0 : 0,
-        reloadTotal: 2.0,
+        reloadRemaining: followed?.reloadRemaining ?? 0,
+        reloadTotal: (ruleset.arsenal.weapons.weaponOverrides[cameraPose.viewmodelWeaponId]?.reloadSec
+          ?? weaponRegistry.get(cameraPose.viewmodelWeaponId)?.reload.reloadTimeSec ?? 0)
+          / ruleset.arsenal.gunplay.reloadSpeedScale,
         deployRemaining: 0,
         deployTotal: 1.0,
         inspectRemaining: 0,
@@ -1096,6 +1129,8 @@ export class FpsRenderer {
 
   dispose(): void {
     this.releaseMapResources();
+    this.viewmodelRig?.surface?.dispose();
+    this.vmKeyLight.shadow.dispose();
     this.unsubAssets?.();
     this.unsubAssets = null;
     this.decorHandle?.dispose();

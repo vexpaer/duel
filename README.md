@@ -6,9 +6,9 @@
 
 **DUEL** is an open-source, zero-install web FPS arena (1–10 players, optimized for 1v1 duels) built around a deterministic isomorphic TypeScript simulation kernel, modular rulesets (**Global / Movement / Weapons & Abilities / Map**), an **Overwatch-style replay theater**, and 1-command **Cloudflare edge deployment**.
 
-[![Cargo Ship · Petrel 船尾出生点](docs/cargo-ship/stern.webp)](docs/cargo-ship/README.md)
+[![Cargo Ship · Petrel 第一人称实战](docs/cargo-ship/match.webp)](docs/cargo-ship/README.md)
 
-[运输船同机位画面对照 · Cargo Ship before and after](docs/cargo-ship/README.md)
+[运输船实战、检视和同机位对照 · Cargo Ship before and after](docs/cargo-ship/README.md)
 
 ---
 

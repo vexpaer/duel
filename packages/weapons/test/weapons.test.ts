@@ -15,6 +15,7 @@ import {
   computeCS2HitDamage,
   createRuntimeForWeapon,
   stepWeaponRuntime,
+  WEAPON_INSPECT_SECONDS,
   weaponRegistry,
 } from '../src/index';
 
@@ -93,6 +94,36 @@ function makePlayer(id: number, name: string, team: TeamId, ruleset: MatchRulese
 }
 
 describe('@duel/weapons Recoil, Spread & CS2 Damage Matrix', () => {
+  it('runs a full inspection only when deployed and clears it on switch', () => {
+    const ruleset = createDefaultCS2Ruleset();
+    const player = makePlayer(1, 'Shooter', 'T', ruleset);
+    const rifle = player.primaryWeapon!;
+    const world = new ChunkedWorld({
+      version: 1, id: 'inspect', name: 'Inspect', description: '', tags: [],
+      bounds: { min: { x: -5, y: -5, z: -5 }, max: { x: 5, y: 5, z: 5 } },
+      baseGeometry: [], structuralElements: [], semanticZones: [], interactives: [],
+    });
+    function step(tick: number, buttons: number, slot = 255) {
+      const cmd = createEmptyUserCmd(tick, tick);
+      cmd.buttons = buttons;
+      cmd.weaponSlot = slot;
+      stepWeaponRuntime({
+        player, allPlayers: [player], cmd, prevButtons: 0, dt: 1 / 64, tick, matchSeed: 1,
+        ruleset, world, smokes: [], getPoseForLagComp: () => null, onDamageElement: () => null,
+      });
+    }
+    rifle.deployRemaining = 2 / 64;
+    step(1, BUTTON.INSPECT);
+    expect(rifle.inspectRemaining).toBe(0);
+    step(2, 0);
+    step(3, BUTTON.INSPECT);
+    expect(rifle.inspectRemaining).toBe(WEAPON_INSPECT_SECONDS);
+    step(4, 0);
+    expect(rifle.inspectRemaining).toBeCloseTo(WEAPON_INSPECT_SECONDS - 1 / 64);
+    step(5, 0, 1);
+    expect(rifle.inspectRemaining).toBe(0);
+  });
+
   it('AK-47 FixedPatternRecoil produces deterministic 30-shot upward-then-sway pattern', () => {
     const ruleset = createDefaultCS2Ruleset();
     const ak = weaponRegistry.getOrThrow('cs2_ak47');

@@ -338,7 +338,7 @@ function makeRipstop(size = 128): WeaponTextureSet {
   return { map, normalMap: normalFromHeight(h, size, 2.5), roughnessMap, normalScale: 0.5 };
 }
 
-function makeWood(size = 128): WeaponTextureSet {
+function makeWood(size = 256): WeaponTextureSet {
   let seed = 7;
   const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const streaks: Array<{ y: number; w: number; a: number; f: number; ph: number }> = [];
@@ -428,15 +428,15 @@ function scratchField(size: number, n: number, seed: number): Float32Array {
   });
 }
 
-function makeSteel(size = 128): WeaponTextureSet {
-  const scratch = scratchField(size, 110, 99);
+function makeSteel(size = 256): WeaponTextureSet {
+  const scratch = scratchField(size, 155, 99);
   const tone = field(size, (u, v) => fbm(u, v, 3, 3, 71, 0.5));
   const grain = field(size, (u, v) => fbm(u, v, 128, 1, 91));
   const wearNoise = field(size, (u, v) => clamp01((fbm(u, v, 10, 3, 81, 0.6) - 0.25) * 1.8));
   const map = compose(
     size,
     (i, o) => {
-      const l = 0.96 + 0.08 * tone[i] + 0.05 * scratch[i] + 0.02 * (grain[i] - 0.5);
+      const l = 0.86 + 0.15 * tone[i] + 0.18 * scratch[i] + 0.07 * (grain[i] - 0.5);
       o[0] = o[1] = o[2] = l;
     },
     { srgb: true },
@@ -610,7 +610,7 @@ export function dressFirstPersonWeapon(
   root: THREE.Object3D,
   team: TeamId,
   envMap: THREE.Texture | null = null,
-): void {
+) {
   const tex = getWeaponTextureSets();
   const isCT = team === 'CT' || team === 'SPECTATOR';
   const sleeveTint: [number, number, number] = isCT ? [0.46, 0.56, 0.76] : [0.54, 0.50, 0.42];
@@ -618,11 +618,11 @@ export function dressFirstPersonWeapon(
   const lightWear: [number, number, number] = [0.22, 0.23, 0.24];
   const blackWear: [number, number, number] = [0.11, 0.115, 0.125];
   const polyWear: [number, number, number] = [0.025, 0.032, 0.022];
-  const dressed = new Map<THREE.Material, THREE.Material>();
+  const dressed = new Map<THREE.Material, THREE.MeshStandardMaterial>();
 
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
-    obj.castShadow = false;
+    obj.castShadow = true;
     obj.receiveShadow = true;
     const src = obj.material;
     if (Array.isArray(src) || !(src instanceof THREE.MeshStandardMaterial)) return;
@@ -638,7 +638,7 @@ export function dressFirstPersonWeapon(
       } else if (/^sleeve/.test(n)) {
         applyTexSet(m, tex.ripstop, { color: sleeveTint, roughness: 1 });
       } else if (/^gun_wood/.test(n)) {
-        applyTexSet(m, tex.wood, { color: [1, 1, 1], roughness: 1, metalness: 0 });
+        applyTexSet(m, tex.wood, { color: [1.32, 1.15, 1.04], roughness: 0.79, metalness: 0 });
       } else if (/^gun_bakelite/.test(n)) {
         applyTexSet(m, tex.bakelite, { color: [1, 1, 1], roughness: 0.34, metalness: 0 });
       } else if (/^gun_chrome/.test(n)) {
@@ -661,7 +661,7 @@ export function dressFirstPersonWeapon(
         addEdgeWear(m, lightWear, 0.85, 0.32);
       } else if (/^gun_steel/.test(n)) {
         applyTexSet(m, tex.steel, {
-          color: [0.044, 0.048, 0.056],
+          color: [0.067, 0.071, 0.080],
           roughness: 0.60,
           metalness: 0.72,
           envMap,
@@ -670,7 +670,7 @@ export function dressFirstPersonWeapon(
         addEdgeWear(m, steelWear, 0.85, 0.36);
       } else if (/^gun_black/.test(n)) {
         applyTexSet(m, tex.steel, {
-          color: [0.022, 0.023, 0.026],
+          color: [0.033, 0.035, 0.039],
           roughness: 0.68,
           metalness: 0.34,
           envMap,
@@ -742,11 +742,30 @@ export function dressFirstPersonWeapon(
     }
     obj.material = m;
   });
+
+  // Explicit PMREM maps bypass scene.environmentRotation and intensity.
+  // Retain each finish's original reflectance when moving into cover.
+  const reflections = [...dressed.values()].filter(m => m.envMap).map(m => ({
+    material: m, intensity: m.envMapIntensity,
+  }));
+  return {
+    updateEnvironment(rotation: THREE.Euler, scale: number) {
+      for (const { material, intensity } of reflections) {
+        material.envMapRotation.copy(rotation);
+        material.envMapIntensity = intensity * scale;
+      }
+    },
+    dispose() {
+      for (const material of dressed.values()) material.dispose();
+    },
+  };
 }
+
+const worldMaterials = new WeakMap<THREE.Material, THREE.MeshStandardMaterial>();
 
 export function dressWorldWeapon(root: THREE.Object3D): void {
   const tex = getWeaponTextureSets();
-  const dressed = new Map<THREE.Material, THREE.Material>();
+  const dressed = worldMaterials;
 
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;

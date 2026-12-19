@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { WEAPON_INSPECT_SECONDS } from '@duel/weapons';
 import { clamp } from '@duel/core';
 import type { ViewmodelAnimInput } from '../Renderer';
 import type { WeaponRig } from './WeaponModels';
@@ -25,8 +26,11 @@ export class ViewmodelAnimator {
   private kickZ = 0;
   private kickPitch = 0;
   private boltBlowback = 0;
+  private pumpRemaining = 0;
   private landDip = 0;
-  private inspectPhase = 0;
+  private binding = true;
+  private fallSpeed = 0;
+  private stride = 0;
   private meleeSwingTimer = 0;
   private silencerTwistTimer = 0;
 
@@ -40,7 +44,10 @@ export class ViewmodelAnimator {
     this.boundWeaponId = weaponId;
     this.prevSilencerDetached = silencerDetached;
     this.silencerTwistTimer = 0;
-    this.inspectPhase = 0;
+    this.binding = true;
+    this.pumpRemaining = 0;
+    this.landDip = 0;
+    this.fallSpeed = 0;
     this.meleeSwingTimer = 0;
     this.kickZ = 0;
     this.kickPitch = 0;
@@ -73,31 +80,41 @@ export class ViewmodelAnimator {
     }
     const base = this.basePose!;
 
-    // Trigger landing dip spring on touchdown
+    // A newly bound weapon can already have fired in an earlier slot or life.
+    if (this.binding) {
+      this.prevShotCount = state.shotCount;
+      this.prevMeleeCount = state.meleeSwingCount;
+      this.prevOnGround = state.onGround;
+      this.binding = false;
+    }
+
+    // The physics step zeroes vertical velocity on contact.
+    if (!state.onGround) this.fallSpeed = Math.max(0, -state.velY);
     if (!this.prevOnGround && state.onGround) {
-      this.landDip = clamp(Math.abs(state.velY) * 0.006, 0.015, 0.068);
+      this.landDip = clamp(this.fallSpeed * 0.006, 0.015, 0.068);
     }
     this.prevOnGround = state.onGround;
     this.landDip = Math.max(0, this.landDip - dt * 0.34);
 
     // Trigger shoot blowback & recoil
-    if (state.shotCount !== this.prevShotCount) {
-      this.prevShotCount = state.shotCount;
+    if (!rig.isMelee && !rig.isGrenade && state.shotCount > this.prevShotCount) {
       const isHeavyGun = state.weaponId === 'cs2_awp' || state.weaponId === 'cs2_deagle' || rig.isShotgun;
       this.kickZ = isHeavyGun ? 0.068 : rig.isTwoHanded ? 0.036 : 0.044;
       this.kickPitch = isHeavyGun ? 0.095 : 0.042;
       this.boltBlowback = 1.0;
+      if (rig.pumpForend) this.pumpRemaining = 0.52;
     }
+    this.prevShotCount = state.shotCount;
     this.kickZ = Math.max(0, this.kickZ - dt * 0.34);
     this.kickPitch = Math.max(0, this.kickPitch - dt * 0.45);
     this.boltBlowback = Math.max(0, this.boltBlowback - dt * 10.5);
 
     // Trigger knife swing
-    if (rig.isMelee && state.meleeSwingCount !== this.prevMeleeCount) {
-      this.prevMeleeCount = state.meleeSwingCount;
+    if (rig.isMelee && state.meleeSwingCount > this.prevMeleeCount) {
       this.lastWasHeavy = state.lastMeleeHeavy;
       this.meleeSwingTimer = state.lastMeleeHeavy ? 0.46 : 0.32;
     }
+    this.prevMeleeCount = state.meleeSwingCount;
     if (this.meleeSwingTimer > 0) {
       this.meleeSwingTimer = Math.max(0, this.meleeSwingTimer - dt);
     }
@@ -114,10 +131,11 @@ export class ViewmodelAnimator {
       this.silencerTwistTimer = Math.max(0, this.silencerTwistTimer - dt);
     }
 
-    // Mouse look inertia sway
-    const targetSwayX = clamp(state.aimDeltaX * 0.35, -0.025, 0.025);
-    const targetSwayY = clamp(-state.aimDeltaY * 0.35, -0.022, 0.022);
-    const lerpRate = Math.min(1, dt * 14);
+    // Input reports radians accumulated since the preceding render.
+    const rate = dt > 0 ? 1 / (60 * dt) : 0;
+    const targetSwayX = clamp(state.aimDeltaX * rate * 0.35, -0.025, 0.025);
+    const targetSwayY = clamp(-state.aimDeltaY * rate * 0.35, -0.022, 0.022);
+    const lerpRate = 1 - Math.exp(-14 * dt);
     this.swayX += (targetSwayX - this.swayX) * lerpRate;
     this.swayY += (targetSwayY - this.swayY) * lerpRate;
 
@@ -126,11 +144,12 @@ export class ViewmodelAnimator {
       this.bobPhase += dt * clamp(state.speed * 2.15, 3.5, 13.5);
     }
     const moveNorm = state.onGround ? clamp(state.speed / 6.0, 0, 1) : 0;
-    const bobX = Math.cos(this.bobPhase * 0.5) * 0.0085 * moveNorm;
-    const bobY = Math.abs(Math.sin(this.bobPhase)) * -0.011 * moveNorm;
+    this.stride += (moveNorm - this.stride) * lerpRate;
+    const bobX = Math.cos(this.bobPhase * 0.5) * 0.0085 * this.stride;
+    const bobY = Math.abs(Math.sin(this.bobPhase)) * -0.011 * this.stride;
 
     const crouchShiftY = state.stance === 'crouching' ? -0.014 : 0;
-    const targetRoll = clamp(state.aimDeltaX * 0.65, -0.08, 0.08);
+    const targetRoll = clamp(state.aimDeltaX * rate * 0.65, -0.08, 0.08);
     this.strafeRoll += (targetRoll - this.strafeRoll) * lerpRate;
 
     // Base CS2 right-hand camera placement calibrated per Blender weapon GLB
@@ -185,63 +204,53 @@ export class ViewmodelAnimator {
       }
     }
 
-    // 2. Reload Animation (4-stage Tactical Mag vs Single-Shell Shotgun)
+    // 2. All tracks sample the simulation clock. A reload may start mid-cycle
+    // when spectating, or be interrupted after any individual shell.
     if (state.reloading && state.reloadTotal > 0.05) {
+      const p = clamp(1 - state.reloadRemaining / state.reloadTotal, 0, 1);
+      const ease = THREE.MathUtils.smootherstep;
       if (rig.isShotgun) {
-        const cycle = (performance.now() * 0.0019) % 1;
-        const pulse = Math.sin(cycle * Math.PI);
-        offY -= 0.03;
-        offX -= 0.02;
-        rotX += 0.22;
-        rotZ += 0.58;
-        rotY += 0.14;
+        const pulse = Math.sin(p * Math.PI) ** 2;
+        rotZ += 0.41 * pulse;
+        rotX += 0.13 * pulse;
+        offY += 0.016 * pulse;
         if (rig.leftArmGroup) {
-          rig.leftArmGroup.position.y += -0.05 + pulse * 0.055;
-          rig.leftArmGroup.position.z += 0.12 - pulse * 0.06;
-        }
-        if (rig.pumpForend && state.reloadRemaining < 0.35) {
-          rig.pumpForend.position.z = base.pumpPos.z + Math.sin((1 - state.reloadRemaining / 0.35) * Math.PI) * 0.055;
+          rig.leftArmGroup.position.y -= 0.056 * pulse;
+          rig.leftArmGroup.position.z += 0.17 * pulse;
         }
       } else {
-        const p = clamp(1 - state.reloadRemaining / state.reloadTotal, 0, 1);
-        rotZ += Math.sin(p * Math.PI) * 0.38;
-        rotY += Math.sin(p * Math.PI) * 0.26;
-        offY -= Math.sin(p * Math.PI) * 0.045;
+        const tilt = ease(p, 0, 0.23) - ease(p, 0.68, 1);
+        rotZ += 0.46 * tilt;
+        rotY += 0.31 * tilt;
+        offY += 0.053 * tilt;
+        offZ -= 0.065 * tilt;
+        offX -= 0.038 * tilt;
 
-        if (rig.magazine) {
-          if (p < 0.25) {
-            const drop = p / 0.25;
-            rig.magazine.position.y = base.magPos.y - drop * 0.14;
-            if (rig.leftArmGroup) {
-              rig.leftArmGroup.position.y -= drop * 0.09;
-              rig.leftArmGroup.position.z += drop * 0.08;
-            }
-          } else if (p < 0.58) {
-            const insertP = (p - 0.25) / 0.33;
-            if (insertP < 0.3) {
-              rig.magazine.visible = false;
+        if (rig.magazine && rig.magazineGrip) {
+          const reach = ease(p, 0.02, 0.21) - ease(p, 0.66, 0.91);
+          const travel = ease(p, 0.21, 0.39) - ease(p, 0.43, 0.65);
+          // P90 feeds from above. Keep the hand and magazine on the same
+          // trajectory without hiding or teleporting either mesh.
+          const topFeed = state.weaponId === 'cs2_p90';
+          const dy = (topFeed ? 0.095 : -0.235) * travel;
+          const dx = (topFeed ? -0.20 : -0.048) * travel;
+          rig.magazine.position.x += dx;
+          rig.magazine.position.y += dy;
+          if (rig.leftArmGroup) {
+            const hand = rig.leftArmGroup.position;
+            if (rig.isTwoHanded) {
+              hand.lerp(rig.magazineGrip, reach);
+              hand.y -= 0.019 * reach;
+              hand.x -= 0.052 * Math.sin(Math.PI * reach);
             } else {
-              const up = (insertP - 0.3) / 0.7;
-              rig.magazine.position.y = base.magPos.y - (1 - up) * 0.16;
+              hand.y -= 0.062 * reach;
             }
-            if (rig.leftArmGroup) {
-              rig.leftArmGroup.position.y -= 0.09;
-              rig.leftArmGroup.position.z += 0.08;
-            }
-          } else if (p < 0.76) {
-            // Slap bump
-            const slap = Math.sin(((p - 0.58) / 0.18) * Math.PI);
-            offY += slap * 0.018;
-          } else {
-            // Rack charging handle
-            const rack = Math.sin(((p - 0.76) / 0.24) * Math.PI);
-            if (rig.boltOrSlide) {
-              rig.boltOrSlide.position.z = base.boltPos.z + rack * 0.048;
-            }
-            if (rig.leftArmGroup) {
-              rig.leftArmGroup.position.y += rack * 0.04;
-              rig.leftArmGroup.position.z += rack * 0.11;
-            }
+            hand.x += dx;
+            hand.y += dy;
+          }
+          offY += 0.012 * (ease(p, 0.59, 0.66) - ease(p, 0.66, 0.75));
+          if (rig.boltOrSlide) {
+            rig.boltOrSlide.position.z += 0.045 * (ease(p, 0.74, 0.83) - ease(p, 0.83, 0.91));
           }
         }
       }
@@ -255,20 +264,18 @@ export class ViewmodelAnimator {
       offY -= sp * 0.05;
     }
 
-    // 4. Weapon Inspect (F Key CS2 Two-Angle Showcase)
+    // 4. Lift, roll across the light, then settle at the original pose.
     if (state.inspectRemaining > 0 && !state.reloading && state.deployRemaining <= 0) {
-      this.inspectPhase = clamp(state.inspectRemaining / 3.2, 0, 1);
-      const t = 1 - this.inspectPhase;
-      const env = Math.sin(t * Math.PI);
-      const flip = Math.sin(t * Math.PI * 2) * 0.45;
-      offX -= env * 0.065;
-      offY += env * 0.032;
-      offZ -= env * 0.03;
-      rotY += env * 0.58 + flip * 0.35;
-      rotZ += env * 0.44 - Math.max(0, flip) * 0.55;
-      rotX += Math.sin(t * Math.PI * 2) * 0.14;
-    } else {
-      this.inspectPhase = 0;
+      const t = 1 - state.inspectRemaining / WEAPON_INSPECT_SECONDS;
+      const ease = THREE.MathUtils.smootherstep;
+      const lift = ease(t, 0, 0.31) - ease(t, 0.67, 1);
+      const roll = ease(t, 0.28, 0.69);
+      offX -= 0.043 * lift;
+      offY += 0.077 * lift;
+      offZ -= 0.085 * lift;
+      rotY += (0.82 - 0.29 * roll) * lift;
+      rotZ += (0.17 - 0.61 * roll) * lift;
+      rotX += (0.10 - 0.13 * roll) * lift;
     }
 
     // 5. Knife Slash / Heavy Stab Animation
@@ -311,9 +318,18 @@ export class ViewmodelAnimator {
         const tp = 1 - clamp(state.grenadeThrowAnim / 0.28, 0, 1);
         const whip = Math.sin(tp * Math.PI);
         offZ -= whip * 0.18;
-        offY -= tp * 0.12;
+        offY -= whip * 0.12;
         rotX -= whip * 0.85;
       }
+    }
+
+    if (rig.pumpForend && this.pumpRemaining > 0) {
+      this.pumpRemaining = state.reloading ? 0 : Math.max(0, this.pumpRemaining - dt);
+      const p = 1 - this.pumpRemaining / 0.52;
+      const travel = 0.062 * (THREE.MathUtils.smootherstep(p, 0.18, 0.54)
+        - THREE.MathUtils.smootherstep(p, 0.58, 0.95));
+      rig.pumpForend.position.z += travel;
+      if (rig.leftArmGroup) rig.leftArmGroup.position.z += travel;
     }
 
     // Apply bolt/slide blowback

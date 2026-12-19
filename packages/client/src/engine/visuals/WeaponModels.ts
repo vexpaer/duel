@@ -1,13 +1,17 @@
 import * as THREE from 'three';
 import type { TeamId } from '@duel/core';
+import { supportArm, triggerArm } from './ViewmodelHands';
+import { viewmodelTrim } from './ViewmodelTrim';
 import { AssetLibrary } from './AssetLibrary';
 import { dressFirstPersonWeapon, dressWorldWeapon } from './WeaponTextures';
 
 export interface WeaponRig {
+  surface?: ReturnType<typeof dressFirstPersonWeapon>;
   root: THREE.Group;
   gunGroup: THREE.Group;
   boltOrSlide?: THREE.Object3D;
   magazine?: THREE.Object3D;
+  magazineGrip?: THREE.Vector3;
   silencer?: THREE.Object3D;
   pumpForend?: THREE.Object3D;
   muzzleAnchor: THREE.Object3D;
@@ -49,10 +53,11 @@ const SILENCED = new Set(['cs2_m4a1s', 'cs2_usps']);
 
 function findNode(root: THREE.Object3D, baseName: string): THREE.Object3D | undefined {
   let found: THREE.Object3D | undefined;
-  const prefix = `${baseName}.`;
+  // GLTFLoader sanitises Blender duplicates (HandL.011 -> HandL011).
+  const suffix = /^\.?\d{3,}$/;
   root.traverse((o) => {
     if (found) return;
-    if (o.name === baseName || o.name.startsWith(prefix)) {
+    if (o.name === baseName || (o.name.startsWith(baseName) && suffix.test(o.name.slice(baseName.length)))) {
       found = o;
     }
   });
@@ -64,28 +69,35 @@ function getViewFraming(weaponId: string): {
   rot: [number, number, number];
 } {
   if (weaponId === 'cs2_knife') {
-    return { pos: [0.19, -0.16, -0.32], rot: [1.112, 0.582, 0.999] };
+    return { pos: [0.166, -0.122, -0.352], rot: [1.112, 0.582, 0.999] };
   }
   if (weaponId === 'cs2_awp' || weaponId === 'cs2_ssg08') {
-    return { pos: [0.23, -0.20, -0.34], rot: [0.025, 0.11, 0.02] };
+    return { pos: [0.215, -0.183, -0.36], rot: [0.025, 0.11, 0.02] };
   }
   if (GRENADES.has(weaponId)) {
-    return { pos: [0.18, -0.17, -0.26], rot: [0.03, 0.08, -0.02] };
+    return { pos: [0.176, -0.139, -0.306], rot: [0.03, 0.08, -0.02] };
   }
   if (SHOTGUNS.has(weaponId)) {
-    return { pos: [0.23, -0.195, -0.31], rot: [0.02, 0.085, 0.02] };
+    return { pos: [0.207, -0.155, -0.325], rot: [0.02, 0.085, 0.02] };
   }
   if (weaponId === 'cs2_p90' || weaponId === 'cs2_mp9' || weaponId === 'cs2_mac10') {
-    return { pos: [0.215, -0.185, -0.275], rot: [0.02, 0.08, 0.02] };
+    return { pos: [0.186, -0.145, -0.317], rot: [0.02, 0.08, 0.02] };
   }
   if (TWO_HANDED.has(weaponId)) {
-    return { pos: [0.225, -0.192, -0.285], rot: [0.025, 0.088, 0.018] };
+    return { pos: [0.199, -0.158, -0.315], rot: [0.025, 0.088, 0.018] };
   }
   // Pistols + Zeus
-  return { pos: [0.19, -0.175, -0.27], rot: [0.015, 0.065, 0.015] };
+  return { pos: [0.157, -0.106, -0.357], rot: [0.015, 0.065, 0.015] };
 }
 
+let flameTemplate: THREE.Group | undefined;
+
 function addMolotovFlame(anchor: THREE.Object3D): THREE.Object3D {
+  if (flameTemplate) {
+    const flame = flameTemplate.clone();
+    anchor.add(flame);
+    return flame;
+  }
   const flame = new THREE.Group();
   const outer = new THREE.Mesh(
     new THREE.ConeGeometry(0.022, 0.068, 10),
@@ -110,6 +122,7 @@ function addMolotovFlame(anchor: THREE.Object3D): THREE.Object3D {
   );
   core.position.y = 0.022;
   flame.add(outer, core);
+  flameTemplate = flame.clone();
   anchor.add(flame);
   return flame;
 }
@@ -157,16 +170,35 @@ export function buildWeaponRig(
 
   const clone = template.clone(true);
 
+  const fittedArm = isFirstPerson ? supportArm(weaponId, team) : undefined;
+  const fittedTrigger = isFirstPerson ? triggerArm(weaponId, team) : undefined;
+  if (fittedTrigger) {
+    findNode(clone, 'ArmR')?.removeFromParent();
+    findNode(clone, 'HandR')?.removeFromParent();
+  }
+  if (fittedArm) {
+    findNode(clone, 'ArmL')?.removeFromParent();
+    findNode(clone, 'HandL')?.removeFromParent();
+  }
+  let surface: WeaponRig['surface'];
   if (!isFirstPerson) {
     for (const handNode of ['HandR', 'ArmR', 'HandL', 'ArmL']) {
       findNode(clone, handNode)?.removeFromParent();
     }
     dressWorldWeapon(clone);
   } else {
-    dressFirstPersonWeapon(clone, team, envMap);
+    surface = dressFirstPersonWeapon(clone, team, envMap);
+    const trim = viewmodelTrim(weaponId);
+    if (trim) clone.add(trim);
     gunGroup.rotation.set(framing.rot[0], framing.rot[1], framing.rot[2]);
   }
 
+  const magazine = findNode(clone, 'Mag');
+  // Measure the mesh in weapon space before applying the view rotation.
+  // Several GLB parts have an origin at the receiver, outside the part.
+  const magazineGrip = isFirstPerson && magazine
+    ? new THREE.Box3().setFromObject(magazine, true).getCenter(new THREE.Vector3())
+    : undefined;
   gunGroup.add(clone);
 
   let muzzleAnchor = findNode(clone, 'Muzzle');
@@ -183,7 +215,6 @@ export function buildWeaponRig(
   }
 
   const boltOrSlide = findNode(clone, 'Bolt') ?? findNode(clone, 'bolt_knob');
-  const magazine = findNode(clone, 'Mag');
   const silencer = findNode(clone, 'Silencer');
   const pumpForend = findNode(clone, 'Pump');
   const grenadePin = findNode(clone, 'Pin');
@@ -193,8 +224,10 @@ export function buildWeaponRig(
   if (isFirstPerson) {
     const hl = findNode(clone, 'HandL');
     const al = findNode(clone, 'ArmL');
-    if (al) al.scale.set(1.22, 1.22, 1.0);
-    if (hl || al) {
+    if (fittedArm) {
+      leftArmGroup = fittedArm;
+      clone.add(fittedArm);
+    } else if (hl || al) {
       leftArmGroup = new THREE.Group();
       clone.add(leftArmGroup);
       if (hl) leftArmGroup.attach(hl);
@@ -202,8 +235,10 @@ export function buildWeaponRig(
     }
     const hr = findNode(clone, 'HandR');
     const ar = findNode(clone, 'ArmR');
-    if (ar) ar.scale.set(1.18, 1.18, 1.0);
-    if (hr || ar) {
+    if (fittedTrigger) {
+      rightArmGroup = fittedTrigger;
+      clone.add(fittedTrigger);
+    } else if (hr || ar) {
       rightArmGroup = new THREE.Group();
       clone.add(rightArmGroup);
       if (hr) rightArmGroup.attach(hr);
@@ -219,8 +254,10 @@ export function buildWeaponRig(
   return {
     root,
     gunGroup,
+    surface,
     boltOrSlide,
     magazine,
+    magazineGrip,
     silencer,
     pumpForend,
     muzzleAnchor,
