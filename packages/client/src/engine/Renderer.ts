@@ -27,7 +27,6 @@ import {
   getCrateFaceMaterial,
   getDeckMaterial,
   getWorldPbrMaterial,
-  onRealSkyEnvLoaded,
   setTextureAnisotropy,
   type SkyEnvResult,
 } from './visuals/PbrTextures';
@@ -42,6 +41,7 @@ import {
   type CharacterRigV2,
 } from './visuals/CharacterModels';
 import { VfxSystem } from './visuals/VfxSystem';
+import { cargoLayout } from './visuals/CargoLayout';
 import { buildMapDecor, type MapDecorHandle } from './visuals/MapDecorBuilder';
 
 export interface ViewmodelAnimInput {
@@ -108,7 +108,8 @@ export class FpsRenderer {
   private worldGroup = new THREE.Group();
   private decorGroup = new THREE.Group();
   private decorHandle: MapDecorHandle | null = null;
-  private worldBoxMeshes = new Map<string, { obj: THREE.Object3D; elementId?: number }>();
+  private worldBoxMeshes = new Map<string, { obj: THREE.Object3D; elementId?: number; contact?: THREE.Mesh }>();
+  private mapResources = new Set<THREE.BufferGeometry | THREE.Material>();
   private interactiveGroup = new THREE.Group();
   private playerRigs = new Map<number, CharacterRigV2>();
   private grenadeMeshes = new Map<number, THREE.Mesh>();
@@ -143,17 +144,15 @@ export class FpsRenderer {
   private activePackId = 'tactical_pbr';
   private activeLightingPreset = 'daylight_comp';
   private activeMapHash = '';
+  private activeWorld: IWorldQuery | null = null;
   private resolutionScale = 1.0;
   private shadowsEnabled = true;
   private isSoftwareRenderer = false;
 
   private composer: EffectComposer | null = null;
-  private gtaoPass: GTAOPass | null = null;
-  private bloomPass: UnrealBloomPass | null = null;
   private vmRenderPass: RenderPass | null = null;
   private slowComposerFrames = 0;
   private unsubAssets: (() => void) | null = null;
-  private unsubSky: (() => void) | null = null;
   private _vmInvQ = new THREE.Quaternion();
   private _vmSunVec = new THREE.Vector3();
 
@@ -186,9 +185,8 @@ export class FpsRenderer {
         (debugExt ? gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || '',
       );
       this.isSoftwareRenderer =
-        !debugExt ||
         isHeadless ||
-        /SwiftShader|llvmpipe|Software|Subzero|Mesa|Microsoft Basic|WebKit WebGL|ANGLE \(Google,/i.test(
+        /SwiftShader|llvmpipe|softpipe|Software|Subzero|Microsoft Basic/i.test(
           `${rendererStr} ${vendorStr}`,
         );
       this.canvas.dataset.glRenderer = rendererStr;
@@ -199,15 +197,13 @@ export class FpsRenderer {
       }
       this.renderer.autoClear = false;
       this.renderer.shadowMap.enabled = this.shadowsEnabled;
-      this.renderer.shadowMap.type = this.isSoftwareRenderer
-        ? THREE.PCFShadowMap
-        : THREE.PCFSoftShadowMap;
+      this.renderer.shadowMap.type = THREE.PCFShadowMap;
       if (this.isSoftwareRenderer) {
         this.renderer.shadowMap.autoUpdate = false;
         this.renderer.shadowMap.needsUpdate = true;
       }
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 1.20;
+      this.renderer.toneMappingExposure = 1.12;
     } catch {
       this.renderer = null;
       return;
@@ -219,17 +215,12 @@ export class FpsRenderer {
     // Sunlight covering full 52m Cargo Ship deck
     this.sunLight.position.set(22, 34, 24);
     this.sunLight.castShadow = true;
-    const shadowRes = this.isSoftwareRenderer ? 512 : 2048;
+    const shadowRes = this.isSoftwareRenderer ? 1024 : 2048;
     this.sunLight.shadow.mapSize.set(shadowRes, shadowRes);
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.025;
+    this.sunLight.shadow.bias = -0.00018;
+    this.sunLight.shadow.normalBias = 0.016;
     this.sunLight.shadow.camera.near = 2;
     this.sunLight.shadow.camera.far = 115;
-    const d = 34;
-    this.sunLight.shadow.camera.left = -d;
-    this.sunLight.shadow.camera.right = d;
-    this.sunLight.shadow.camera.top = d;
-    this.sunLight.shadow.camera.bottom = -d;
 
     this.fillLight.position.set(-24, 18, -22);
 
@@ -302,13 +293,6 @@ export class FpsRenderer {
         }
       }
     });
-    this.unsubSky = onRealSkyEnvLoaded((env) => {
-      if (this.skyEnv) this.skyEnv.envMap = env;
-      this.worldScene.environment = this.isSoftwareRenderer ? null : env;
-      this.viewmodelScene.environment = env;
-      this.currentViewmodelKey = '';
-    });
-
     this.resize();
   }
 
@@ -322,6 +306,7 @@ export class FpsRenderer {
         samples: 4,
       });
       const composer = new EffectComposer(this.renderer, target);
+      composer.setPixelRatio(1);
       const worldPass = new RenderPass(this.worldScene, this.worldCamera);
       const gtaoPass = new GTAOPass(this.worldScene, this.worldCamera, w, h);
       gtaoPass.blendIntensity = 0.52;
@@ -329,7 +314,7 @@ export class FpsRenderer {
       const vmPass = new RenderPass(this.viewmodelScene, this.viewmodelCamera);
       vmPass.clear = false;
       vmPass.clearDepth = true;
-      const bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.16, 0.35, 1.15);
+      const bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.09, 0.24, 1.35);
       const outputPass = new OutputPass();
 
       composer.addPass(worldPass);
@@ -339,9 +324,7 @@ export class FpsRenderer {
       composer.addPass(outputPass);
 
       this.composer = composer;
-      this.gtaoPass = gtaoPass;
       this.vmRenderPass = vmPass;
-      this.bloomPass = bloomPass;
     } catch {
       this.composer = null;
     }
@@ -362,9 +345,8 @@ export class FpsRenderer {
     this.viewmodelCamera.aspect = aspect;
     this.viewmodelCamera.updateProjectionMatrix();
     if (this.composer) {
-      this.composer.setSize(w, h);
-      this.gtaoPass?.setSize(w, h);
-      this.bloomPass?.setSize(w, h);
+      // Keep intermediate targets at the drawing buffer dimensions.
+      this.composer.setSize(this.canvas.width, this.canvas.height);
     }
   }
 
@@ -377,6 +359,7 @@ export class FpsRenderer {
       this.shadowsEnabled = opts.shadows;
       this.renderer.shadowMap.enabled = opts.shadows;
       this.sunLight.castShadow = opts.shadows;
+      if (opts.shadows) this.renderer.shadowMap.needsUpdate = true;
     }
   }
 
@@ -396,12 +379,17 @@ export class FpsRenderer {
       this.skyEnv = null;
     }
 
-    const skyEnv = buildProceduralSkyAndEnv(this.renderer, lightingPreset, packId);
+    const skyEnv = buildProceduralSkyAndEnv(this.renderer, lightingPreset, packId, (env) => {
+      this.worldScene.environment = this.isSoftwareRenderer ? null : env;
+      this.viewmodelScene.environment = env;
+      this.currentViewmodelKey = '';
+    });
     this.skyEnv = skyEnv;
     this.worldScene.add(skyEnv.skyMesh);
     this.worldScene.background = new THREE.Color(skyEnv.skyColorHex);
     this.worldScene.fog = new THREE.FogExp2(skyEnv.fogColorHex, skyEnv.fogDensity);
     this.worldScene.environment = this.isSoftwareRenderer ? null : skyEnv.envMap;
+    this.worldScene.environmentIntensity = packId === 'tactical_pbr' ? 0.58 : 1;
     this.viewmodelScene.environment = skyEnv.envMap;
 
     const hemiBoost = this.isSoftwareRenderer ? 1.45 : 1.0;
@@ -420,11 +408,19 @@ export class FpsRenderer {
     const boxes = world.getRenderBoxes();
     const mapHash = `${world.getMapId()}_${boxes.length}_${this.activePackId}_${this.activeLightingPreset}`;
 
-    if (mapHash !== this.activeMapHash) {
+    if (world !== this.activeWorld || mapHash !== this.activeMapHash) {
+      this.activeWorld = world;
+      const layout = cargoLayout(boxes);
+      const shadowCamera = this.sunLight.shadow.camera;
+      const extent = world.getMapId() === 'cargo_ship' ? 31 * layout.scale : 34;
+      shadowCamera.left = shadowCamera.bottom = -extent;
+      shadowCamera.right = shadowCamera.top = extent;
+      shadowCamera.updateProjectionMatrix();
       this.activeMapHash = mapHash;
       if (this.renderer && this.isSoftwareRenderer) {
         this.renderer.shadowMap.needsUpdate = true;
       }
+      this.releaseMapResources();
       this.clearGroup(this.worldGroup);
       this.worldBoxMeshes.clear();
       this.clearGroup(this.interactiveGroup);
@@ -447,15 +443,20 @@ export class FpsRenderer {
       const aoMat = useRealModels ? createContactAoMaterial() : null;
       let addedTunnel = false;
 
-      const addContactAo = (cx: number, minY: number, cz: number, w: number, d: number) => {
-        if (!aoMat || minY > 0.05) return;
+      const addContactAo = (id: string, cx: number, minY: number, cz: number, w: number, d: number) => {
+        const entry = this.worldBoxMeshes.get(id);
+        if (!entry || !aoMat || minY > 0.05) return;
+        if (this.activePackId === 'tactical_pbr' && entry.elementId == null) return;
         const ao = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.85, d + 0.85), aoMat);
         ao.rotation.x = -Math.PI / 2;
         ao.position.set(cx, 0.011, cz);
+        this.mapResources.add(ao.geometry);
+        entry.contact = ao;
         this.worldGroup.add(ao);
       };
 
-      const bindContainerMats = (root: THREE.Object3D, colorHint?: string) => {
+      const lifted = new Map<THREE.Material, THREE.MeshStandardMaterial>();
+      const bindContainerMats = (root: THREE.Object3D, colorHint?: string, tunnel = false) => {
         const set = getContainerMaterialSet(colorHint, this.activePackId);
         root.traverse((o) => {
           if (!(o instanceof THREE.Mesh)) return;
@@ -467,7 +468,7 @@ export class FpsRenderer {
             if (n.startsWith('container_side')) return set.side;
             if (n.startsWith('container_roof')) return set.roof;
             if (n.startsWith('container_frame')) return set.frame;
-            if (n.startsWith('container_doors')) return set.doors;
+            if (n.startsWith('container_doors')) return tunnel ? set.roof : set.doors;
             if (n.startsWith('container_hardware')) return set.hardware;
             return m;
           });
@@ -491,10 +492,10 @@ export class FpsRenderer {
           if (!addedTunnel) {
             addedTunnel = true;
             const tun = tunnelTpl.scene.clone(true);
-            bindContainerMats(tun, b.colorHint);
-            tun.position.set(-6.8, 0, 0);
+            bindContainerMats(tun, b.colorHint, true);
+            tun.position.set(layout.tunnelX, 0, 0);
+            tun.scale.setScalar(layout.scale);
             this.worldGroup.add(tun);
-            addContactAo(-6.8, 0, 0, 3.6, 11.2);
           }
           continue;
         }
@@ -503,8 +504,8 @@ export class FpsRenderer {
           useRealModels &&
           containerTpl !== null &&
           b.material === 'steel' &&
-          sy >= 2.2 &&
-          (sx >= 4.0 || sz >= 4.0) &&
+          sy >= 2.2 * layout.scale &&
+          Math.max(sx, sz) >= 4 * layout.scale &&
           !b.id.startsWith('bulkhead_') &&
           !b.id.startsWith('bulwark_') &&
           !b.id.startsWith('west_tunnel_');
@@ -521,7 +522,7 @@ export class FpsRenderer {
           cont.position.set(cx, b.min.y, cz);
           this.worldGroup.add(cont);
           this.worldBoxMeshes.set(b.id, { obj: cont, elementId: b.elementId });
-          addContactAo(cx, b.min.y, cz, sx, sz);
+          addContactAo(b.id, cx, b.min.y, cz, sx, sz);
           continue;
         }
 
@@ -531,18 +532,18 @@ export class FpsRenderer {
           const crateTpl = AssetLibrary.getPropTemplateSync(crateKey);
           if (crateTpl) {
             const crate = crateTpl.scene.clone(true);
-            const lifted = new Map<THREE.Material, THREE.Material>();
             crate.traverse((o) => {
               if (!(o instanceof THREE.Mesh)) return;
               const src = o.material;
               if (!(src instanceof THREE.MeshStandardMaterial)) return;
-              let mat = lifted.get(src) as THREE.MeshStandardMaterial | undefined;
+              let mat = lifted.get(src);
               if (!mat) {
                 mat = src.clone();
                 mat.metalness = Math.min(mat.metalness, 0.08);
-                mat.color.setRGB(1.25, 1.18, 1.08);
+                mat.color.setRGB(1.42, 1.46, 1.4);
                 mat.needsUpdate = true;
                 lifted.set(src, mat);
+                this.mapResources.add(mat);
               }
               o.material = mat;
             });
@@ -557,10 +558,11 @@ export class FpsRenderer {
             );
             this.worldGroup.add(crate);
             this.worldBoxMeshes.set(b.id, { obj: crate, elementId: b.elementId });
-            addContactAo(cx, b.min.y, cz, sx, sz);
+            addContactAo(b.id, cx, b.min.y, cz, sx, sz);
             continue;
           }
           const geo = new THREE.BoxGeometry(sx, sy, sz);
+          this.mapResources.add(geo);
           const mat = getCrateFaceMaterial(this.activePackId);
           const mesh = new THREE.Mesh(geo, mat);
           mesh.position.set(cx, cy, cz);
@@ -568,16 +570,18 @@ export class FpsRenderer {
           mesh.receiveShadow = true;
           this.worldGroup.add(mesh);
           this.worldBoxMeshes.set(b.id, { obj: mesh, elementId: b.elementId });
-          addContactAo(cx, b.min.y, cz, sx, sz);
+          addContactAo(b.id, cx, b.min.y, cz, sx, sz);
           continue;
         }
 
         const geo = new THREE.BoxGeometry(sx, sy, sz);
-        applyBoxWorldUVs(geo, sx, sy, sz);
-        const mat =
-          this.activePackId === 'tactical_pbr' && b.id === 'deck_main'
-            ? getDeckMaterial(this.activePackId)
-            : getWorldPbrMaterial(b.material, this.activePackId, b.colorHint);
+        this.mapResources.add(geo);
+        const paintedDeck = this.activePackId === 'tactical_pbr' && b.id === 'deck_main';
+        if (paintedDeck) applyBoxWorldUVs(geo, 28, sy, 52);
+        else applyBoxWorldUVs(geo, sx, sy, sz);
+        const mat = paintedDeck
+          ? getDeckMaterial(this.activePackId, layout.mirrored)
+          : getWorldPbrMaterial(b.material, this.activePackId, b.colorHint);
         const mesh = new THREE.Mesh(geo, mat);
         mesh.position.set(cx, cy, cz);
         mesh.castShadow = b.material !== 'glass' && b.min.y >= -0.05;
@@ -597,6 +601,8 @@ export class FpsRenderer {
               emissiveIntensity: 0.7,
             }),
           );
+          this.mapResources.add(pad.geometry);
+          this.mapResources.add(pad.material);
           pad.position.set(inter.position.x, inter.position.y + 0.05, inter.position.z);
           this.interactiveGroup.add(pad);
         }
@@ -613,7 +619,9 @@ export class FpsRenderer {
         sunDir,
         fogHex,
         sunHex,
+        layout.mirrored,
       );
+      this.decorHandle.group.scale.set(layout.xScale, layout.scale, layout.scale);
       this.decorGroup.add(this.decorHandle.group);
     }
 
@@ -621,7 +629,10 @@ export class FpsRenderer {
     for (const b of boxes) {
       const entry = this.worldBoxMeshes.get(b.id);
       if (entry) {
-        entry.obj.visible = !b.destroyed && !b.dematerialized;
+        const visible = !b.destroyed && !b.dematerialized;
+        if (entry.obj.visible !== visible && this.renderer) this.renderer.shadowMap.needsUpdate = true;
+        entry.obj.visible = visible;
+        if (entry.contact) entry.contact.visible = visible;
       }
     }
   }
@@ -931,6 +942,7 @@ export class FpsRenderer {
       cameraPose.position.y,
       cameraPose.position.z,
     );
+    this.skyEnv?.skyMesh.position.copy(this.worldCamera.position);
     this.worldCamera.rotation.y = cameraPose.yaw - cameraPose.aimPunchYawDeg * DEG_TO_RAD;
     this.worldCamera.rotation.x = clamp(
       cameraPose.pitch + cameraPose.aimPunchPitchDeg * DEG_TO_RAD,
@@ -1028,14 +1040,9 @@ export class FpsRenderer {
       if (elapsed > 55) {
         this.slowComposerFrames++;
         if (this.slowComposerFrames >= 3) {
-          this.isSoftwareRenderer = true;
-          this.worldScene.environment = null;
-          this.renderer.shadowMap.autoUpdate = false;
-          this.composer.dispose();
-          this.composer = null;
-          this.gtaoPass = null;
-          this.bloomPass = null;
-          this.vmRenderPass = null;
+          // High postprocessing cost does not imply a software GPU. Keep
+          // real-time input, lighting and animation on the direct render path.
+          this.disposeComposer();
         }
       } else {
         this.slowComposerFrames = 0;
@@ -1065,6 +1072,21 @@ export class FpsRenderer {
     return gpuMs;
   }
 
+  private disposeComposer(): void {
+    if (!this.composer) return;
+    for (const pass of this.composer.passes) pass.dispose();
+    this.composer.dispose();
+    this.composer = null;
+    this.vmRenderPass = null;
+  }
+
+  private releaseMapResources(): void {
+    // Only per-map allocations belong here. GLB templates and the PBR cache
+    // are shared by later matches and visual pack switches.
+    for (const resource of this.mapResources) resource.dispose();
+    this.mapResources.clear();
+  }
+
   private clearGroup(group: THREE.Group): void {
     while (group.children.length > 0) {
       const ch = group.children[group.children.length - 1];
@@ -1073,15 +1095,14 @@ export class FpsRenderer {
   }
 
   dispose(): void {
+    this.releaseMapResources();
     this.unsubAssets?.();
     this.unsubAssets = null;
-    this.unsubSky?.();
-    this.unsubSky = null;
     this.decorHandle?.dispose();
     this.skyEnv?.dispose();
-    this.composer?.dispose();
-    this.composer = null;
+    this.disposeComposer();
     if (this.renderer) {
+      this.renderer.resetState();
       this.renderer.dispose();
       this.renderer = null;
     }

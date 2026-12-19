@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { applyPaint, deckPaint, freightPaint, weatherSteel } from './CargoPaint';
 import type { MaterialType } from '@duel/core';
 import skyHarborDayDataUrl from '../../assets/textures/sky_harbor_day.webp?inline';
 import containerRedDataUrl from '../../assets/textures/container_red.webp?inline';
@@ -86,9 +87,9 @@ const SKY_THEMES: Record<string, SkyTheme> = {
     horizon: '#d8e9f5',
     sunColor: '#fff5e0',
     fogColor: '#c3d9ea',
-    fogDensity: 0.0038,
-    sunDir: [0.42, 0.78, 0.44],
-    sunIntensity: 2.55,
+    fogDensity: 0.0076,
+    sunDir: [0.62, 0.69, 0.32],
+    sunIntensity: 3.55,
     ambientIntensity: 0.52,
     hemiSky: '#a8d5ff',
     hemiGround: '#728090',
@@ -275,6 +276,7 @@ export function buildProceduralSkyAndEnv(
   renderer: THREE.WebGLRenderer,
   lightingPreset: string,
   packId: string,
+  onEnvironment?: (env: THREE.Texture) => void,
 ): SkyEnvResult {
   const baseKey =
     packId === 'scifi_clean'
@@ -310,6 +312,7 @@ export function buildProceduralSkyAndEnv(
 
   const sunBoost = packId === 'whitebox_pro' ? 0.85 : 1.0;
 
+  let disposed = false;
   const result: SkyEnvResult = {
     skyMesh,
     envMap,
@@ -324,6 +327,8 @@ export function buildProceduralSkyAndEnv(
     hemiGroundHex: theme.hemiGround,
     hemiIntensity: theme.hemiIntensity,
     dispose: () => {
+      disposed = true;
+      if (skyMat.map !== skyTex) skyMat.map?.dispose();
       skyGeo.dispose();
       skyMat.dispose();
       skyTex.dispose();
@@ -333,6 +338,10 @@ export function buildProceduralSkyAndEnv(
 
   if (packId === 'tactical_pbr' && baseKey === 'daylight_comp') {
     loadQueuedWebp('/textures/sky_harbor_day.webp', (realSky) => {
+      if (disposed) {
+        realSky.dispose();
+        return;
+      }
       realSky.colorSpace = THREE.SRGBColorSpace;
       realSky.mapping = THREE.EquirectangularReflectionMapping;
       realSky.minFilter = THREE.LinearMipmapLinearFilter;
@@ -347,7 +356,7 @@ export function buildProceduralSkyAndEnv(
         envRT = realRT;
         result.envMap = realRT.texture;
         pmrem.dispose();
-        for (const cb of skyEnvListeners) cb(realRT.texture);
+        onEnvironment?.(realRT.texture);
       } catch {
         // ignore if context disposed
       }
@@ -355,14 +364,6 @@ export function buildProceduralSkyAndEnv(
   }
 
   return result;
-}
-
-const skyEnvListeners = new Set<(env: THREE.Texture) => void>();
-export function onRealSkyEnvLoaded(cb: (env: THREE.Texture) => void): () => void {
-  skyEnvListeners.add(cb);
-  return () => {
-    skyEnvListeners.delete(cb);
-  };
 }
 
 // =========================================================================
@@ -623,7 +624,8 @@ function createPbrSet(
   const img = ctx.createImageData(size, size);
   const px = img.data;
 
-  const baseColor = new THREE.Color(baseHex);
+  // Canvas bytes are sRGB. Three.Color stores linear values internally.
+  const baseColor = new THREE.Color(baseHex).convertLinearToSRGB();
   const br = baseColor.r * 255;
   const bg = baseColor.g * 255;
   const bb = baseColor.b * 255;
@@ -734,10 +736,10 @@ function createPbrSet(
   return new THREE.MeshStandardMaterial({
     map,
     normalMap: surface.normalMap,
-    normalScale: new THREE.Vector2(1.0, 1.0),
+    normalScale: new THREE.Vector2(0.68, 0.68),
     roughnessMap: surface.roughnessMap,
     roughness: isWhitebox ? def.rough : 1.0,
-    metalness: isWhitebox ? def.metal * 0.6 : def.metal,
+    metalness: isWhitebox ? def.metal * 0.6 : Math.min(0.32, def.metal),
     envMapIntensity: material === 'steel' || material === 'metal' ? 1.15 : 0.75,
   });
 }
@@ -789,10 +791,14 @@ const webpLoader = new THREE.TextureLoader();
 let activeTexLoads = 0;
 const texLoadQueue: Array<() => void> = [];
 
-function loadQueuedWebp(url: string, onLoad: (tex: THREE.Texture) => void): void {
+function loadQueuedWebp(
+  url: string,
+  onLoad: (tex: THREE.Texture) => void,
+  onError?: () => void,
+): void {
   const resolved = INLINED_TEXTURES[url] ?? url;
   if (resolved.startsWith('data:')) {
-    webpLoader.load(resolved, onLoad);
+    webpLoader.load(resolved, onLoad, undefined, onError);
     return;
   }
   const start = () => {
@@ -811,6 +817,7 @@ function loadQueuedWebp(url: string, onLoad: (tex: THREE.Texture) => void): void
       undefined,
       () => {
         release();
+        onError?.();
       },
     );
   };
@@ -819,6 +826,22 @@ function loadQueuedWebp(url: string, onLoad: (tex: THREE.Texture) => void): void
   } else {
     texLoadQueue.push(start);
   }
+}
+
+// Only immutable, cached PBR surfaces share textures. Sky maps have
+// independent lifetimes, so their loaders bypass this cache.
+const surfaceTextures = new Map<string, Promise<THREE.Texture | null>>();
+
+function loadSurface(url: string, apply: (texture: THREE.Texture) => void) {
+  let pending = surfaceTextures.get(url);
+  if (!pending) {
+    pending = new Promise(resolve => loadQueuedWebp(url, resolve, () => {
+      surfaceTextures.delete(url);
+      resolve(null);
+    }));
+    surfaceTextures.set(url, pending);
+  }
+  void pending.then(texture => { if (texture) apply(texture); });
 }
 
 function bindWebpPbrMaps(
@@ -831,6 +854,8 @@ function bindWebpPbrMaps(
   const wrap = repeat !== null ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   const setupTex = (t: THREE.Texture, srgb: boolean) => {
     t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    // GLTFLoader uses top-left UVs. BoxGeometry uses the WebGL convention.
+    t.flipY = repeat !== null || !baseUrl.includes('/container_');
     t.wrapS = wrap;
     t.wrapT = wrap;
     if (repeat !== null) t.repeat.set(repeat, repeat);
@@ -838,19 +863,20 @@ function bindWebpPbrMaps(
     t.needsUpdate = true;
   };
   mat.color.set(fallbackColor);
-  loadQueuedWebp(`${baseUrl}.webp`, (t) => {
+  loadSurface(`${baseUrl}.webp`, (t) => {
     setupTex(t, true);
     mat.map = t;
     mat.color.set('#ffffff');
     mat.needsUpdate = true;
   });
-  loadQueuedWebp(overrideUrls?.normalUrl ?? `${baseUrl}_normal.webp`, (t) => {
+  loadSurface(overrideUrls?.normalUrl ?? `${baseUrl}_normal.webp`, (t) => {
     setupTex(t, false);
     mat.normalMap = t;
-    mat.normalScale.set(1.15, 1.15);
+    if (baseUrl.includes('/container_')) mat.normalScale.set(0.6, -0.6);
+    else mat.normalScale.set(1.15, 1.15);
     mat.needsUpdate = true;
   });
-  loadQueuedWebp(overrideUrls?.roughUrl ?? `${baseUrl}_rough.webp`, (t) => {
+  loadSurface(overrideUrls?.roughUrl ?? `${baseUrl}_rough.webp`, (t) => {
     setupTex(t, false);
     mat.roughnessMap = t;
     mat.roughness = 1.0;
@@ -869,7 +895,7 @@ export interface ContainerMaterialSet {
 
 const containerSetCache = new Map<string, ContainerMaterialSet>();
 
-function classifyContainerVariant(colorHint?: string): { variant: string; fallback: string; frame: string } {
+export function classifyContainerVariant(colorHint?: string): { variant: string; fallback: string; frame: string } {
   const c = new THREE.Color(colorHint ?? '#9e2a2b');
   if (c.b > c.r * 1.25 && c.b > c.g * 1.1) {
     return { variant: 'container_blue', fallback: '#1d4e89', frame: '#163b68' };
@@ -877,7 +903,7 @@ function classifyContainerVariant(colorHint?: string): { variant: string; fallba
   if (c.g > c.r * 1.15 && c.g > c.b * 1.1) {
     return { variant: 'container_green', fallback: '#2b6e44', frame: '#1f5232' };
   }
-  if (c.r > 0.5 && c.g > 0.32 && c.b < 0.28) {
+  if (c.r > c.g && c.g > c.r * 0.22 && c.b < c.g * 0.4) {
     return { variant: 'container_ochre', fallback: '#c4821d', frame: '#946114' };
   }
   return { variant: 'container_red', fallback: '#9e2a2b', frame: '#751f20' };
@@ -920,26 +946,35 @@ export function getContainerMaterialSet(colorHint?: string, packId = 'tactical_p
   );
   const hardware = new THREE.MeshStandardMaterial({
     color: '#9ca3af',
-    roughness: 0.32,
-    metalness: 0.88,
+    roughness: 0.48,
+    metalness: 0.62,
     envMapIntensity: 1.35,
   });
 
+  applyPaint(side, freightPaint(variant, false), false);
+  applyPaint(doors, freightPaint(variant, true), false);
+  frameMat.flatShading = true;
+  weatherSteel(frameMat);
+  weatherSteel(roof);
+  weatherSteel(hardware);
   const set = { side, roof, frame: frameMat, doors, hardware };
   containerSetCache.set(variant, set);
   return set;
 }
 
-let cachedDeckMat: THREE.MeshStandardMaterial | null = null;
-export function getDeckMaterial(packId = 'tactical_pbr'): THREE.Material {
+const deckMaterials = new Map<boolean, THREE.MeshStandardMaterial>();
+export function getDeckMaterial(packId = 'tactical_pbr', mirrored = false): THREE.Material {
   if (packId !== 'tactical_pbr') return getWorldPbrMaterial('metal', packId, '#333f4d');
-  if (cachedDeckMat) return cachedDeckMat;
-  cachedDeckMat = bindWebpPbrMaps(
+  const cached = deckMaterials.get(mirrored);
+  if (cached) return cached;
+  const cachedDeckMat = bindWebpPbrMaps(
     new THREE.MeshStandardMaterial({ roughness: 0.74, metalness: 0.15, envMapIntensity: 0.95 }),
     '/textures/ship_deck',
     1 / 4.0,
     '#39434e',
   );
+  applyPaint(cachedDeckMat, deckPaint(mirrored), true);
+  deckMaterials.set(mirrored, cachedDeckMat);
   return cachedDeckMat;
 }
 
