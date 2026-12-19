@@ -8,7 +8,7 @@
 
 [![Cargo Ship · Petrel 第一人称实战](docs/cargo-ship/match.webp)](docs/cargo-ship/README.md)
 
-[运输船实战、检视和同机位对照 · Cargo Ship before and after](docs/cargo-ship/README.md)
+[运输船实战、人物姿态、甲板和持枪前后对照 · Cargo Ship before and after](docs/cargo-ship/README.md)
 
 ---
 

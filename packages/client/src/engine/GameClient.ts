@@ -1123,6 +1123,8 @@ export class GameClient {
           weaponId: p.weaponId,
           scopeLevel: p.scopeLevel,
           reloadRemaining: p.reloadRemaining,
+          reloadTotal: p.reloadTotal,
+          onGround: p.onGround,
           inspectRemaining: p.inspectRemaining,
           silencerDetached: p.silencerDetached,
         };
@@ -1215,6 +1217,8 @@ export class GameClient {
         weaponId: p.weaponId,
         scopeLevel: p.scopeLevel,
         reloadRemaining: p.reloadRemaining,
+        reloadTotal: p.reloadTotal,
+        onGround: p.onGround,
         inspectRemaining: p.inspectRemaining,
         silencerDetached: p.silencerDetached,
       }));

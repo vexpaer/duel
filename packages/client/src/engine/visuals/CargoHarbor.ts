@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { deckDrains } from './CargoLayout';
 import { weatherSteel } from './CargoPaint';
 
 type Point = [number, number, number];
@@ -167,6 +168,31 @@ function bridge(b: Fittings) {
   }
 }
 
+// Flush tie-down wells and scuppers, in the same batch as the cranes.
+// None of these fittings changes player or projectile collision.
+function deckHardware(b: Fittings) {
+  for (const s of [-1, 1]) {
+    for (const x of [1.78, -1.78, 6.2, -6.2]) {
+      for (const z of [18.6, 22.24]) {
+        b.box(x, 0.003, s * z, 0.24, 0.006, 0.16, shadow);
+        for (const k of [-1, 1]) {
+          b.box(x, 0.006, s * z + k * 0.078, 0.25, 0.009, 0.022, zinc);
+          b.box(x + k * 0.114, 0.006, s * z, 0.022, 0.01, 0.146, steel);
+        }
+        b.box(x, 0.009, s * z, 0.043, 0.012, 0.15, zinc);
+      }
+    }
+    for (const [x, z] of deckDrains) {
+      b.box(x, 0.003, z * s, 0.86, 0.006, 0.24, 0x10151b);
+      for (const k of [-1, 1]) {
+        b.box(x, 0.006, z * s + k * 0.116, 0.88, 0.009, 0.024, zinc);
+        b.box(x + k * 0.43, 0.006, z * s, 0.02, 0.009, 0.23, zinc);
+      }
+      for (let i = -7; i <= 7; i++) b.box(x + i * 0.055, 0.006, z * s, 0.024, 0.009, 0.21, 0x808785);
+    }
+  }
+}
+
 function onDeck(b: Fittings, lamps: Fittings) {
   for (const side of [-1, 1]) {
     // Painted tread nosings and outboard toe plates, clear of peeking gaps.
@@ -260,6 +286,7 @@ export function buildCargoHarbor(parent: THREE.Group) {
   const stern = new Fittings();
   bridge(stern);
   onDeck(deck, lamps);
+  deckHardware(deck);
   const batches = [
     deck.build(geometry, metal, true),
     lamps.build(geometry, lights),

@@ -39,10 +39,12 @@ import { ViewmodelAnimator } from './visuals/ViewmodelAnimator';
 import {
   createCharacterRigV2,
   RagdollPool,
+  releaseCharacter,
   updateCharacterRigV2,
   type CharacterRigV2,
 } from './visuals/CharacterModels';
 import { VfxSystem } from './visuals/VfxSystem';
+import { CargoLight } from './visuals/CargoLight';
 import { cargoLayout } from './visuals/CargoLayout';
 import { buildMapDecor, type MapDecorHandle } from './visuals/MapDecorBuilder';
 
@@ -83,6 +85,8 @@ export interface RenderPlayerInput {
   weaponId: string;
   scopeLevel: number;
   reloadRemaining: number;
+  reloadTotal?: number;
+  onGround?: boolean;
   inspectRemaining?: number;
   silencerDetached?: boolean;
 }
@@ -113,6 +117,7 @@ export class FpsRenderer {
   private worldBoxMeshes = new Map<string, { obj: THREE.Object3D; elementId?: number; contact?: THREE.Mesh }>();
   private mapResources = new Set<THREE.BufferGeometry | THREE.Material>();
   private interactiveGroup = new THREE.Group();
+  private cargoLight?: CargoLight;
   private playerRigs = new Map<number, CharacterRigV2>();
   private grenadeMeshes = new Map<number, THREE.Mesh>();
   private hitboxDebugGroup = new THREE.Group();
@@ -302,7 +307,7 @@ export class FpsRenderer {
       }
       for (const [id, r] of this.playerRigs) {
         if (!r.isGlb) {
-          this.worldScene.remove(r.root);
+          releaseCharacter(r);
           this.playerRigs.delete(id);
         }
       }
@@ -450,6 +455,7 @@ export class FpsRenderer {
 
       const useRealModels =
         this.activePackId !== 'whitebox_pro' && world.getMapId() === 'cargo_ship';
+      this.cargoLight = useRealModels ? new CargoLight(boxes) : undefined;
       const containerTpl = useRealModels
         ? AssetLibrary.getPropTemplateSync('cargo_container_closed')
         : null;
@@ -758,6 +764,11 @@ export class FpsRenderer {
     }
   }
 
+  private reloadDuration(weaponId: string, ruleset: MatchRuleset) {
+    return (ruleset.arsenal.weapons.weaponOverrides[weaponId]?.reloadSec
+      ?? weaponRegistry.get(weaponId)?.reload.reloadTimeSec ?? 0) / ruleset.arsenal.gunplay.reloadSpeedScale;
+  }
+
   renderFrame(opts: {
     dt: number;
     world: IWorldQuery;
@@ -831,7 +842,7 @@ export class FpsRenderer {
       let rig = this.playerRigs.get(p.id);
       const glbReady = AssetLibrary.getBotTemplateSync(p.id) !== null;
       if (!rig || rig.team !== p.team || (!rig.isGlb && glbReady)) {
-        if (rig) this.worldScene.remove(rig.root);
+        if (rig) releaseCharacter(rig);
         rig = createCharacterRigV2(p.team, p.id, !this.isSoftwareRenderer);
         this.worldScene.add(rig.root);
         this.playerRigs.set(p.id, rig);
@@ -841,6 +852,7 @@ export class FpsRenderer {
       rig.root.visible = p.alive && !hideSelf;
       if (!p.alive) continue;
 
+      const reloadTotal = p.reloadRemaining > 0 ? p.reloadTotal || this.reloadDuration(p.weaponId, ruleset) : 0;
       updateCharacterRigV2(rig, {
         pos: p.pos,
         vel: p.vel,
@@ -849,6 +861,9 @@ export class FpsRenderer {
         stance: p.stance,
         weaponId: p.weaponId,
         reloading: p.reloadRemaining > 0,
+        reloadProgress: reloadTotal > 0 ? clamp(1 - p.reloadRemaining / reloadTotal, 0, 1) : 0,
+        grounded: p.onGround,
+        lighting: this.cargoLight,
         silencerDetached: p.silencerDetached,
         dt,
         xrayEnabled: this.xrayEnabled,
@@ -891,7 +906,7 @@ export class FpsRenderer {
     // Cleanup removed players
     for (const [id, rig] of this.playerRigs) {
       if (!activeIds.has(id)) {
-        this.worldScene.remove(rig.root);
+        releaseCharacter(rig);
         this.playerRigs.delete(id);
       }
     }
@@ -1034,9 +1049,7 @@ export class FpsRenderer {
         aimDeltaY: 0,
         reloading: cameraPose.viewmodelReloading,
         reloadRemaining: followed?.reloadRemaining ?? 0,
-        reloadTotal: (ruleset.arsenal.weapons.weaponOverrides[cameraPose.viewmodelWeaponId]?.reloadSec
-          ?? weaponRegistry.get(cameraPose.viewmodelWeaponId)?.reload.reloadTimeSec ?? 0)
-          / ruleset.arsenal.gunplay.reloadSpeedScale,
+        reloadTotal: this.reloadDuration(cameraPose.viewmodelWeaponId, ruleset),
         deployRemaining: 0,
         deployTotal: 1.0,
         inspectRemaining: 0,
@@ -1130,6 +1143,9 @@ export class FpsRenderer {
   dispose(): void {
     this.releaseMapResources();
     this.viewmodelRig?.surface?.dispose();
+    for (const rig of this.playerRigs.values()) releaseCharacter(rig);
+    this.playerRigs.clear();
+    this.ragdollPool.clear(this.worldScene);
     this.vmKeyLight.shadow.dispose();
     this.unsubAssets?.();
     this.unsubAssets = null;

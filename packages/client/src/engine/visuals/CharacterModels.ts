@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { clamp, lengthXZ, type StanceKind, type TeamId, type Vec3 } from '@duel/core';
+import { clamp, CS2_PLAYER_DIMENSIONS, lengthXZ, type StanceKind, type TeamId, type Vec3 } from '@duel/core';
 import { AssetLibrary } from './AssetLibrary';
-import { createContactAoMaterial } from './PbrTextures';
+import { attachOperatorKit } from './OperatorKit';
+import type { CargoLight } from './CargoLight';
+import { BootContact } from './BootContact';
 import { buildWeaponRig } from './WeaponModels';
 
 export interface CharacterRigV2 {
@@ -49,10 +51,11 @@ export interface CharacterRigV2 {
     rightLeg?: THREE.Bone;
     rightFoot?: THREE.Bone;
   };
-  clothUniforms?: { uFeetY: { value: number }; uCT: { value: number } };
-  hipsRestY?: number;
-  ikInitialized?: boolean;
-  rightShoulderRestQ?: THREE.Quaternion;
+  clothUniforms?: ReturnType<typeof applyClothShader>;
+  contact: BootContact;
+  baseY?: number;
+  overlays?: { bone: THREE.Bone; clip: THREE.Quaternion; position: THREE.Vector3 }[];
+  curls?: { bone: THREE.Bone; angle: number }[];
 }
 
 /**
@@ -64,10 +67,12 @@ function applyClothShader(
   material: THREE.MeshStandardMaterial,
   ct: number,
   dust = 0.24,
-): { uFeetY: { value: number }; uCT: { value: number } } {
+) {
   const uniforms = {
     uFeetY: { value: 0 },
     uCT: { value: ct },
+    uBounce: { value: new THREE.Color(0) },
+    uIncident: { value: new THREE.Vector3() },
   };
   if (material.userData.clothApplied) {
     return uniforms;
@@ -75,13 +80,15 @@ function applyClothShader(
   material.userData.clothApplied = true;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uCT = uniforms.uCT;
+    shader.uniforms.uBounce = uniforms.uBounce;
+    shader.uniforms.uIncident = uniforms.uIncident;
     shader.uniforms.uDust = { value: dust };
     shader.uniforms.uFeetY = uniforms.uFeetY;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nuniform float uFeetY;\nvarying vec3 vClothP;\nvarying float vClothH;')
+      .replace('#include <common>', '#include <common>\nuniform float uFeetY;\nvarying float vClothH;')
       .replace(
         '#include <skinning_vertex>',
-        '#include <skinning_vertex>\nvClothP = transformed;\nvClothH = (modelMatrix * vec4(transformed, 1.0)).y - uFeetY;',
+        '#include <skinning_vertex>\nvClothH = (modelMatrix * vec4(transformed, 1.0)).y - uFeetY;',
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -89,7 +96,8 @@ function applyClothShader(
         `#include <common>
         uniform float uCT;
         uniform float uDust;
-        varying vec3 vClothP;
+        uniform vec3 uBounce;
+        uniform vec3 uIncident;
         varying float vClothH;`,
       )
       .replace(
@@ -98,14 +106,27 @@ function applyClothShader(
         {
           vec3 cb = diffuseColor.rgb;
           float clum = dot(cb, vec3(0.2126, 0.7152, 0.0722));
-          float skin = smoothstep(0.62, 0.50, cb.g / max(cb.r, 1e-4)) * smoothstep(0.02, 0.05, cb.r);
-          vec3 ctc = clum * mix(vec3(0.95, 1.15, 1.62), vec3(0.92, 1.00, 1.14), smoothstep(0.015, 0.14, clum));
-          ctc = max(ctc, vec3(0.008, 0.011, 0.018));
-          diffuseColor.rgb = mix(cb, ctc, uCT * (1.0 - skin));
-          float d = (1.0 - smoothstep(0.0, 1.0, vClothH / 0.85)) * uDust;
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.26, 0.24, 0.21), clamp(d * 0.4, 0.0, 0.32));
+          float skin = (1.0 - smoothstep(0.50, 0.62, cb.g / max(cb.r, 1e-4)))
+            * smoothstep(0.02, 0.05, cb.r);
+          vec3 navy = clum * mix(vec3(0.7, 0.96, 1.52), vec3(0.35, 0.48, 0.66),
+            smoothstep(0.025, 0.32, clum));
+          vec3 canvas = mix(cb, clum * vec3(1.13, 0.91, 0.67), 0.72);
+          vec3 weave = mix(canvas, navy, uCT);
+          #ifdef USE_MAP
+            // Fade out the thread pattern before it aliases at long range.
+            vec2 texel = vMapUv * 920.;
+            float blend = 1. - smoothstep(.17, .52, length(fwidth(texel)));
+            weave *= 1. + blend * .088 * sin(texel.x * 6.283) * sin(texel.y * 6.283);
+          #endif
+          diffuseColor.rgb = mix(max(weave, vec3(0.009,0.010,0.012)), cb, skin);
+          float d = (1.0 - smoothstep(0.0, 0.53, vClothH)) * uDust;
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.16, 0.14, 0.12), d * 0.32);
         }`,
-      );
+      )
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        vec3 incident = mat3(viewMatrix) * uIncident;
+        reflectedLight.indirectDiffuse += diffuseColor.rgb * uBounce *
+          (0.20 + 0.58 * max(dot(normal, incident), 0.));`);
   };
   material.needsUpdate = true;
   return uniforms;
@@ -141,10 +162,32 @@ const _vRightPole = new THREE.Vector3();
 const _vLeftPole = new THREE.Vector3();
 const _qHandParent = new THREE.Quaternion();
 const _qHandTarget = new THREE.Quaternion();
-const _eHandEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _shoulder = new THREE.Vector3();
+const _footQ = new THREE.Quaternion();
+const _footTarget = new THREE.Vector3();
+const _kneePole = new THREE.Vector3();
+const _gripRotation = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+const _supportRotation = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0.78, -1.53, 'YXZ'));
 
-function solve2BoneArm(
-  _root: THREE.Object3D,
+function orientBone(bone: THREE.Bone, rotation: THREE.Quaternion) {
+  if (!bone.parent) return;
+  bone.parent.getWorldQuaternion(_qHandParent);
+  bone.quaternion.copy(_qHandParent.invert().multiply(rotation));
+}
+
+function foldLeg(root: THREE.Group, thigh: THREE.Bone, shin: THREE.Bone, ankle: THREE.Bone,
+                 side: number, drop: number) {
+  ankle.getWorldQuaternion(_footQ);
+  ankle.getWorldPosition(_footTarget);
+  // Preserve the animated step, spreading the feet as the knees flex.
+  _footTarget.y += drop;
+  _footTarget.addScaledVector(_kneePole.set(side, 0, 0).applyQuaternion(root.quaternion), 0.084);
+  _kneePole.set(side * 0.48, 0, -1).applyQuaternion(root.quaternion);
+  solveLimb(thigh, shin, ankle, _footTarget, _kneePole);
+  orientBone(ankle, _footQ);
+}
+
+function solveLimb(
   upper: THREE.Bone,
   fore: THREE.Bone,
   hand: THREE.Bone,
@@ -189,7 +232,7 @@ function solve2BoneArm(
     upper.quaternion.copy(_qParent.invert().multiply(_qDelta));
   }
 
-  fore.updateWorldMatrix(false, true);
+  upper.updateWorldMatrix(false, true);
   fore.getWorldPosition(_vB);
   hand.getWorldPosition(_vC);
   const curL = _dir1.copy(_vC).sub(_vB).normalize();
@@ -200,6 +243,32 @@ function solve2BoneArm(
     fore.parent.getWorldQuaternion(_qParent);
     fore.quaternion.copy(_qParent.invert().multiply(_qDelta));
   }
+}
+
+// The two operator meshes have the same bind pose. In that pose their
+// sleeve centres are ~10 cm above the arm joints and both palms are 5 cm
+// forward of their wrists. Adjust local inverse binds on the clone, never
+// the shared GLB. The shoulder lift keeps the seam at its original height.
+function fitOperatorArms(mesh: THREE.SkinnedMesh) {
+  const skeleton = mesh.skeleton;
+  skeleton.boneInverses = skeleton.boneInverses.map((matrix, i) => {
+    const bone = skeleton.bones[i];
+    const part = /(Left|Right)(Arm|ForeArm|Hand.*)$/.exec(bone.name);
+    if (!part) return matrix;
+    const side = part[1] === 'Left' ? -1 : 1;
+    const hand = part[2].startsWith('Hand');
+    const metres = bone.getWorldScale(_shoulder).x;
+    const height = hand ? 0.093 : 0.105;
+    const forward = hand ? 0.050 : part[2] === 'ForeArm' ? 0.038 : 0.012;
+    return new THREE.Matrix4().makeTranslation(-height / metres, 0, -side * forward / metres)
+      .multiply(matrix);
+  });
+}
+
+function liftShoulder(upper: THREE.Bone) {
+  upper.getWorldPosition(_shoulder);
+  _shoulder.y += 0.104;
+  if (upper.parent) upper.position.copy(upper.parent.worldToLocal(_shoulder));
 }
 
 export function createCharacterRigV2(team: TeamId, variantSeed = 0, castShadow = true): CharacterRigV2 {
@@ -218,10 +287,8 @@ export function createCharacterRigV2(team: TeamId, variantSeed = 0, castShadow =
   const weaponMount = new THREE.Group();
 
   // Contact AO shadow beneath boots
-  const aoDisc = new THREE.Mesh(new THREE.PlaneGeometry(0.92, 0.92), createContactAoMaterial());
-  aoDisc.rotation.x = -Math.PI / 2;
-  aoDisc.position.y = 0.014;
-  root.add(aoDisc);
+  const contact = new BootContact();
+  root.add(contact.mesh);
 
   // X-Ray wireframe silhouette for Replay Theater
   const xrayGroup = new THREE.Group();
@@ -253,11 +320,13 @@ export function createCharacterRigV2(team: TeamId, variantSeed = 0, castShadow =
     model.scale.setScalar(normScale);
     model.position.y = -tpl.footOffset * normScale;
     root.add(model);
+    root.updateMatrixWorld(true);
 
     const ctVal = isCT ? 1.0 : 0.0;
-    let clothUniforms: { uFeetY: { value: number }; uCT: { value: number } } | undefined;
+    let clothUniforms: ReturnType<typeof applyClothShader> | undefined;
     model.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
+        if (obj instanceof THREE.SkinnedMesh) fitOperatorArms(obj);
         obj.castShadow = castShadow;
         obj.receiveShadow = true;
         obj.frustumCulled = false;
@@ -291,6 +360,8 @@ export function createCharacterRigV2(team: TeamId, variantSeed = 0, castShadow =
       rightFoot: findBoneBySuffix(model, 'RightFoot'),
     };
 
+    if (bones.head) attachOperatorKit(bones.head, 'head', isCT, castShadow);
+    if (bones.spine2) attachOperatorKit(bones.spine2, 'torso', isCT, castShadow);
     const mixer = new THREE.AnimationMixer(model);
     const clipByName = (re: RegExp) => tpl.animations.find((c) => re.test(c.name));
     const idleClip = clipByName(/idle/i) ?? tpl.animations[0];
@@ -314,24 +385,21 @@ export function createCharacterRigV2(team: TeamId, variantSeed = 0, castShadow =
       actions.run.weight = 0;
     }
 
-    // Mount weapon directly in root/body-chest shoulder anchor OR compensated hand socket
-    // Compensating Mixamo cm-scale bone cleanly into meter units:
-    root.updateMatrixWorld(true);
-    if (bones.rightHand) {
-      const ws = new THREE.Vector3();
-      bones.rightHand.getWorldScale(ws);
-      const invHandScale = 1.0 / Math.max(0.0005, ws.x);
-      const handMeterFrame = new THREE.Group();
-      handMeterFrame.scale.setScalar(invHandScale);
-      // Orient weapon along -Z ahead of right wrist in Mixamo hand coordinate space
-      weaponMount.position.set(-0.02, 0.08, 0.04);
-      weaponMount.rotation.set(Math.PI / 2, 0, 0);
-      handMeterFrame.add(weaponMount);
-      bones.rightHand.add(handMeterFrame);
-    } else {
-      weaponMount.position.set(0.20, 1.38, -0.34);
-      root.add(weaponMount);
-    }
+    // The weapon is the aim reference. Wrists track it in metres, independent
+    // of the centimetre-scale bones and the orientation of the imported hips.
+    weaponMount.position.set(0.13, 1.40, -0.25);
+    root.add(weaponMount);
+    const curls: NonNullable<CharacterRigV2['curls']> = [];
+    model.traverse(o => {
+      if (!(o instanceof THREE.Bone)) return;
+      const digit = /(Left|Right)Hand(Index|Middle|Ring|Pinky)([123])$/i.exec(o.name);
+      if (!digit) return;
+      const index = digit[1] === 'Right' && digit[2] === 'Index';
+      curls.push({ bone: o, angle: index ? 0.28 : digit[3] === '2' ? 1.22 : 0.64 });
+    });
+    const overlays = [...Object.values(bones), ...curls.map(c => c.bone)]
+      .filter((b): b is THREE.Bone => !!b)
+      .map(bone => ({ bone, clip: bone.quaternion.clone(), position: bone.position.clone() }));
 
     worldMuzzleFlash.position.set(0, 0.04, -0.78);
     weaponMount.add(worldMuzzleFlash);
@@ -353,12 +421,14 @@ export function createCharacterRigV2(team: TeamId, variantSeed = 0, castShadow =
       team,
       variantSeed,
       isGlb: true,
+      contact,
       modelRoot: model,
       mixer,
       actions,
       bones,
       clothUniforms,
-      hipsRestY: bones.hips ? bones.hips.position.y : 100,
+      baseY: model.position.y,
+      overlays, curls,
     };
   }
 
@@ -393,8 +463,16 @@ export function createCharacterRigV2(team: TeamId, variantSeed = 0, castShadow =
     team,
     variantSeed,
     isGlb: false,
+    contact,
   };
 }
+
+const supportReach: Record<string, number> = {
+  cs2_ak47: -0.205, cs2_m4a4: -0.20, cs2_m4a1s: -0.20, cs2_awp: -0.246,
+  cs2_galil: -0.20, cs2_aug: -0.15, cs2_famas: -0.14, cs2_sg553: -0.19,
+  cs2_nova: -0.22, cs2_xm1014: -0.21, cs2_ssg08: -0.23,
+  cs2_p90: -0.11, cs2_mp9: -0.07, cs2_mac10: -0.065,
+};
 
 export function updateCharacterRigV2(
   rig: CharacterRigV2,
@@ -410,21 +488,36 @@ export function updateCharacterRigV2(
     dt: number;
     xrayEnabled: boolean;
     hideSelf: boolean;
+    grounded?: boolean;
+    reloadProgress?: number;
+    lighting?: CargoLight;
   },
 ): void {
   const { pos, vel, yaw, pitch, stance, weaponId, reloading, dt, xrayEnabled, hideSelf } = opts;
 
   const isCrouching = stance === 'crouching' || stance === 'air_crouching';
-  const airLift = stance === 'air_crouching' ? 0.457 : 0;
+  const airLift = stance === 'air_crouching' ? CS2_PLAYER_DIMENSIONS.airCrouchLift : 0;
+  const drop = isCrouching ? CS2_PLAYER_DIMENSIONS.standEyeHeight - CS2_PLAYER_DIMENSIONS.crouchEyeHeight : 0;
+  rig.contact.mesh.visible = !airLift && (opts.grounded ?? Math.abs(vel.y) < 0.1);
 
   rig.root.position.set(pos.x, pos.y + airLift, pos.z);
   rig.root.rotation.y = yaw;
   rig.xrayGroup.visible = xrayEnabled && !hideSelf;
+  rig.xrayGroup.position.y = -drop;
   if (rig.clothUniforms) {
-    rig.clothUniforms.uFeetY.value = pos.y + airLift;
+    const { uFeetY, uBounce, uIncident } = rig.clothUniforms;
+    uFeetY.value = pos.y + airLift;
+    if (opts.lighting) opts.lighting.sample(pos, uBounce.value, uIncident.value);
+    else uBounce.value.setRGB(0, 0, 0);
   }
 
   if (rig.isGlb && rig.mixer && rig.bones && !hideSelf) {
+    // Three skips unchanged animation tracks. Restore their clean pose first
+    // so paused replay frames never accumulate the additive pose.
+    for (const layer of rig.overlays ?? []) {
+      layer.bone.quaternion.copy(layer.clip);
+      layer.bone.position.copy(layer.position);
+    }
     const spd = lengthXZ(vel);
     const { idle, walk, run } = rig.actions ?? {};
 
@@ -432,7 +525,7 @@ export function updateCharacterRigV2(
     let wIdle = 1;
     let wWalk = 0;
     let wRun = 0;
-    if (spd > 3.2 && run) {
+    if (spd > 2.6 && run && !isCrouching) {
       wRun = clamp((spd - 2.6) / 1.8, 0, 1);
       wWalk = 1 - wRun;
       wIdle = 0;
@@ -449,18 +542,19 @@ export function updateCharacterRigV2(
 
     rig.mixer.update(dt);
 
-    // Layer CS2 crouch fold & spine/head aim pitch cleanly over animation clip
-    const b = rig.bones;
-    if (b.hips && rig.hipsRestY !== undefined) {
-      b.hips.position.y = rig.hipsRestY - (isCrouching ? 36 : 0);
+    for (const layer of rig.overlays ?? []) {
+      layer.clip.copy(layer.bone.quaternion);
+      layer.position.copy(layer.bone.position);
     }
+    const b = rig.bones;
+    // The GLB's hip Y axis points towards the stern in its rest transform.
+    // Apply the height delta at the metre-scale root instead.
+    if (rig.modelRoot) rig.modelRoot.position.y = (rig.baseY ?? 0) - drop;
     if (isCrouching) {
-      if (b.leftUpLeg) b.leftUpLeg.rotation.x += 1.05;
-      if (b.leftLeg) b.leftLeg.rotation.x -= 1.80;
-      if (b.leftFoot) b.leftFoot.rotation.x += 0.72;
-      if (b.rightUpLeg) b.rightUpLeg.rotation.x += 0.92;
-      if (b.rightLeg) b.rightLeg.rotation.x -= 1.68;
-      if (b.rightFoot) b.rightFoot.rotation.x += 0.72;
+      if (b.leftUpLeg && b.leftLeg && b.leftFoot)
+        foldLeg(rig.root, b.leftUpLeg, b.leftLeg, b.leftFoot, -1, drop);
+      if (b.rightUpLeg && b.rightLeg && b.rightFoot)
+        foldLeg(rig.root, b.rightUpLeg, b.rightLeg, b.rightFoot, 1, drop);
     }
 
     if (b.spine1) b.spine1.rotation.x += -pitch * 0.28;
@@ -476,32 +570,35 @@ export function updateCharacterRigV2(
       b.leftForeArm &&
       b.leftHand
     ) {
-      const cy = Math.cos(yaw);
-      const sy = Math.sin(yaw);
-      const setLocalToWorld = (out: THREE.Vector3, lx: number, ly: number, lz: number) =>
-        out.set(
-          pos.x + lx * cy + lz * sy,
-          pos.y + airLift + ly - (isCrouching ? 0.36 : 0),
-          pos.z - lx * sy + lz * cy,
-        );
+      liftShoulder(b.rightArm);
+      liftShoulder(b.leftArm);
+      const reload = reloading ? Math.sin(Math.PI * (opts.reloadProgress ?? 0.5)) ** 2 : 0;
+      const mount = rig.weaponMount;
+      mount.position.set(0.111, 1.467 - drop, 0.0);
+      mount.rotation.set(pitch - 0.26 * reload, 0, 0.4 * reload);
+      mount.translateZ(-0.308);
+      mount.getWorldQuaternion(_qHandTarget);
 
-      const aimDropY = 1.38 + Math.sin(pitch) * 0.24 - (reloading ? 0.14 : 0);
-      setLocalToWorld(_vRightTgt, 0.18, aimDropY, -0.34);
-      _vRightPole.set(0.72 * cy - 0.1 * sy, -0.85, -0.72 * sy - 0.1 * cy).normalize();
-      solve2BoneArm(rig.root, b.rightArm, b.rightForeArm, b.rightHand, _vRightTgt, _vRightPole);
+      _vRightTgt.set(0.036, -0.067, 0.117);
+      mount.localToWorld(_vRightTgt);
+      _vRightPole.set(0.64, -1, 0.12).applyQuaternion(rig.root.quaternion);
+      solveLimb(b.rightArm, b.rightForeArm, b.rightHand, _vRightTgt, _vRightPole);
+      orientBone(b.rightHand, _qWorld.copy(_qHandTarget).multiply(_gripRotation));
 
-      setLocalToWorld(_vLeftTgt, reloading ? 0.08 : -0.02, aimDropY - (reloading ? 0.08 : 0.02), reloading ? -0.38 : -0.56);
-      _vLeftPole.set(-0.62 * cy - 0.1 * sy, -0.88, 0.62 * sy - 0.1 * cy).normalize();
-      solve2BoneArm(rig.root, b.leftArm, b.leftForeArm, b.leftHand, _vLeftTgt, _vLeftPole);
-
-      // Lock rightHand world orientation cleanly so held gun aims parallel to forward (-Z) + aim pitch
-      b.rightHand.parent?.updateWorldMatrix(true, false);
-      if (b.rightHand.parent) {
-        b.rightHand.parent.getWorldQuaternion(_qHandParent);
-        _eHandEuler.set(pitch - Math.PI / 2, yaw, 0, 'YXZ');
-        _qHandTarget.setFromEuler(_eHandEuler);
-        b.rightHand.quaternion.copy(_qHandParent.invert().multiply(_qHandTarget));
+      const reach = supportReach[weaponId] ?? 0.016;
+      _vLeftTgt.set(-0.064, -0.058 - reload * 0.12, reach + (-0.064 - reach) * reload);
+      mount.localToWorld(_vLeftTgt);
+      _vLeftPole.set(-0.43, -1, 0).applyQuaternion(rig.root.quaternion);
+      solveLimb(b.leftArm, b.leftForeArm, b.leftHand, _vLeftTgt, _vLeftPole);
+      orientBone(b.leftHand, _qWorld.copy(_qHandTarget).multiply(_supportRotation));
+      for (const { bone, angle } of rig.curls ?? []) {
+        bone.quaternion.setFromAxisAngle(_dir1.set(0, 0, 1), angle);
       }
+    }
+    if (b.leftFoot && b.rightFoot && rig.contact.mesh.visible) {
+      b.leftFoot.updateWorldMatrix(true, true);
+      b.rightFoot.updateWorldMatrix(true, true);
+      rig.contact.update(rig.root, b.leftFoot, b.rightFoot);
     }
   } else if (!rig.isGlb) {
     rig.pelvis.position.y = isCrouching ? 0.62 : 0.9;
@@ -524,6 +621,8 @@ export function updateCharacterRigV2(
       wr.silencer.visible = false;
     }
     wr.root.userData.isGlbWorldGun = wr.isGlb;
+    wr.root.updateMatrixWorld(true);
+    wr.muzzleAnchor.getWorldPosition(rig.worldMuzzleFlash.position);
     rig.weaponMount.add(wr.root);
     rig.currentWeaponId = weaponKey;
   }
@@ -536,12 +635,31 @@ export function updateCharacterRigV2(
   }
 }
 
+// SkeletonUtils shares source geometry and maps. Only release the unique
+// pose, cloth material and debug/flash resources belonging to this instance.
+export function releaseCharacter(rig: CharacterRigV2) {
+  rig.root.removeFromParent();
+  rig.mixer?.stopAllAction();
+  if (rig.modelRoot) rig.mixer?.uncacheRoot(rig.modelRoot);
+  rig.root.traverse(o => {
+    if (!(o instanceof THREE.Mesh)) return;
+    if (o instanceof THREE.SkinnedMesh) o.skeleton.dispose();
+    if (o.material.userData?.clothApplied) o.material.dispose();
+    if (o.parent === rig.xrayGroup || o === rig.worldMuzzleFlash ||
+        (!rig.isGlb && o.parent === rig.root && o !== rig.contact.mesh)) {
+      o.geometry.dispose();
+      if (o.parent !== rig.xrayGroup || o === rig.xrayGroup.children[0]) o.material.dispose();
+    }
+  });
+  rig.contact.mesh.geometry.dispose();
+}
+
 interface ActiveRagdoll {
   rig: CharacterRigV2;
   life: number;
-  fallDirX: number;
-  fallDirZ: number;
-  fallAngle: number;
+  axis: THREE.Vector3;
+  facing: THREE.Quaternion;
+  groundY: number;
 }
 
 export class RagdollPool {
@@ -557,23 +675,21 @@ export class RagdollPool {
   ): void {
     if (this.ragdolls.length >= 10) {
       const oldest = this.ragdolls.shift()!;
-      scene.remove(oldest.rig.root);
+      releaseCharacter(oldest.rig);
     }
     const rig = createCharacterRigV2(team, Math.floor((pos.x * 7 + pos.z * 13) & 3));
-    rig.root.position.set(pos.x, pos.y, pos.z);
-    rig.root.rotation.y = yaw;
-    const wr = buildWeaponRig(weaponId, false, team);
-    rig.weaponMount.add(wr.root);
+    updateCharacterRigV2(rig, {
+      pos, yaw, pitch: 0, vel: { x: 0, y: 0, z: 0 }, stance: 'standing', weaponId,
+      reloading: false, dt: 0, grounded: false, xrayEnabled: false, hideSelf: false,
+    });
     scene.add(rig.root);
 
-    const dx = impulseDir?.x ?? Math.sin(yaw);
-    const dz = impulseDir?.z ?? Math.cos(yaw);
+    // Rotate the upright pose in world space. Composing local Euler
+    // rotations made the same impulse send different headings sideways.
+    const axis = new THREE.Vector3(impulseDir?.z ?? 0, 0, -(impulseDir?.x ?? 0));
+    if (axis.lengthSq() < 1e-6) axis.set(Math.cos(yaw), 0, -Math.sin(yaw));
     this.ragdolls.push({
-      rig,
-      life: 6.0,
-      fallDirX: dx,
-      fallDirZ: dz,
-      fallAngle: 0,
+      rig, life: 6, axis: axis.normalize(), facing: rig.root.quaternion.clone(), groundY: pos.y,
     });
   }
 
@@ -582,24 +698,26 @@ export class RagdollPool {
       const r = this.ragdolls[i];
       r.life -= dt;
       if (r.life <= 0) {
-        scene.remove(r.rig.root);
+        releaseCharacter(r.rig);
         this.ragdolls.splice(i, 1);
         continue;
       }
 
-      if (r.fallAngle < Math.PI * 0.48) {
-        r.fallAngle = Math.min(Math.PI * 0.48, r.fallAngle + dt * 4.8);
-        const drop = (r.fallAngle / (Math.PI * 0.48)) * 0.72;
-        r.rig.root.rotation.x = r.fallAngle * (r.fallDirZ >= 0 ? 1 : -1);
-        r.rig.root.rotation.z = r.fallAngle * 0.28 * (r.fallDirX >= 0 ? -1 : 1);
-        r.rig.pelvis.position.y = Math.max(0.18, 0.9 - drop);
-      }
+      const duration = 0.48;
+      const age = 6 - r.life;
+      if (age - dt >= duration) continue;
+      const t = clamp(age / duration, 0, 1);
+      const angle = Math.PI * 0.5 * t * (0.35 + 0.65 * t);
+      const body = r.rig.root;
+      body.quaternion.setFromAxisAngle(r.axis, angle).multiply(r.facing);
+      // Leave space for the vest and shoulders at full tilt.
+      body.position.y = r.groundY + 0.215 * Math.sin(angle);
     }
   }
 
   clear(scene: THREE.Scene): void {
     for (const r of this.ragdolls) {
-      scene.remove(r.rig.root);
+      releaseCharacter(r.rig);
     }
     this.ragdolls = [];
   }

@@ -4,9 +4,24 @@
 
 ![从本地 3v3 对局截取的 HUD 和持枪画面](match.webp)
 
+## 蹲伏、持枪与甲板
+
+![船尾蹲姿，开启后处理与动态阴影](crew.webp)
+
+下表左列取自 [5ddf668](https://github.com/vexpaer/duel/commit/5ddf668447f5a0fa4c81bcabfc9108e5a39c27e0)，右列为修正后的同机位画面。两列都用 Chromium SwiftShader 的软件渲染配置，画布为 1088 × 612。上方双人图另开了后处理和动态阴影，分辨率为 1280 × 720。
+
+| 机位 | 更新前 | 更新后 |
+| --- | --- | --- |
+| 双人蹲姿 | ![旧版双脚悬空](crouch-before.webp) | ![屈膝并保持双脚接地](crouch.webp) |
+| 双人站姿 | ![旧版手臂和持枪方向](stand-before.webp) | ![双手握持和脚下阴影](stand.webp) |
+| 甲板近景 | ![旧版钢板](plate-before.webp) | ![排水格栅、锈蚀与磨损](plate.webp) |
+| 通道照明 | ![旧版暗部](lamp-before.webp) | ![通道灯照亮衣料和甲板](lamp.webp) |
+
+[角色测试](../../packages/client/test/operators.test.ts) 直接读取两套 GLB。地面蹲伏时，头骨随游戏视点降低 45.72 厘米，两侧脚踝维持原高度。空中收腿时按规则抬升身体并隐藏脚下阴影。回放暂停时重复计算 60 帧，检查腕、踝、髋和头部位置是否漂移。此次只改客户端显示，命中判定与碰撞规则保持原样。
+
 ## 第一人称持枪
 
-左右两列分别取自 [acaab7e](https://github.com/vexpaer/duel/commit/acaab7ee1b54f8166861ec10ab8c286297c559c9) 和本轮更新。两边都使用 DUEL 的运输船，分辨率 1280 × 720，水平视场角 96°。检视帧固定在按下 F 后 0.6 秒。
+左右两列分别取自 [acaab7e](https://github.com/vexpaer/duel/commit/acaab7ee1b54f8166861ec10ab8c286297c559c9) 和 [5ddf668](https://github.com/vexpaer/duel/commit/5ddf668447f5a0fa4c81bcabfc9108e5a39c27e0)。两边都使用 DUEL 的运输船，分辨率 1280 × 720，水平视场角 96°。检视帧固定在按下 F 后 0.6 秒。
 
 | 机位 | 更新前 | 更新后 |
 | --- | --- | --- |
@@ -16,9 +31,9 @@
 
 ### 重拍同一帧
 
-执行 `pnpm dev` 后，在开发服务器打开 [运输船取景页](http://localhost:5173/test/cargo.html?view=door&weapon=cs2_ak47&team=T&sky=daylight_comp&motion=inspect&phase=37.5)。可选六个机位、武器、阵营、天光和动作进度。地址栏会保存当前选择，「保存 PNG」只导出游戏画布。请在相同窗口大小、缩放和渲染模式下比较画面，实际像素尺寸见页面右上方。此页只用于本地开发，生产构建不包含入口。
+执行 `pnpm dev` 后，在开发服务器打开 [运输船取景页](http://localhost:5173/test/cargo.html?view=door&weapon=cs2_ak47&team=T&sky=daylight_comp&motion=inspect&phase=37.5)。共十个机位。七个第一人称机位可选武器、阵营、天光和动作进度。[双人蹲姿](http://localhost:5173/test/cargo.html?view=crouch)、[双人站姿](http://localhost:5173/test/cargo.html?view=crew) 和 [通道照明](http://localhost:5173/test/cargo.html?view=lit) 固定装备，只切换天光。地址栏会保存当前选择，「保存 PNG」只导出游戏画布。请在相同窗口大小、缩放和渲染模式下比较画面，实际像素尺寸见页面右上方。此页只用于本地开发，生产构建不包含入口。
 
-取景页调用游戏的渲染器和地图查询，暂停对局逻辑。实战中的准星、人物和命中效果请在主菜单进入 3v3 查看。高画质对照图在 Chromium SwiftShader 中开启后处理与动态阴影采集，顶部的对局截图使用生产包自动选择的软件渲染模式。
+取景页调用游戏的渲染器和地图查询，暂停对局逻辑。实战中的准星、移动和命中效果请在主菜单进入 3v3 查看。第一人称持枪对照图在 Chromium SwiftShader 中开启后处理与动态阴影采集，顶部的对局截图使用生产包自动选择的软件渲染模式。
 
 [客户端回归测试](../../packages/client/test/viewmodel.test.ts) 读取项目 GLB，检查节点绑定、材质释放、动作时间和射线遮光。新增武器时，在 [ViewmodelHands.ts](../../packages/client/src/engine/visuals/ViewmodelHands.ts) 校准双手，在 [WeaponModels.ts](../../packages/client/src/engine/visuals/WeaponModels.ts) 调整机位。
 
@@ -44,6 +59,10 @@
 | 通道内 | -6.65, 1.65, 4 | 0 | -0.03 |
 | 船头 | 1, 1.62, -23 | 3.14 | 0 |
 | 隧道入口 | -3.9, 1.62, 8.4 | 0.45 | 0.07 |
+| 甲板近景 | 0, 1.62, 23 | 0 | -0.53 |
+| 双人站姿 | 0, 1.45, 23 | 0 | -0.19 |
+| 双人蹲姿 | 0, 1.32, 23 | 0 | -0.16 |
+| 通道照明 | -6.65, 1.65, 4 | 0 | -0.19 |
 
 ## 地图维护
 

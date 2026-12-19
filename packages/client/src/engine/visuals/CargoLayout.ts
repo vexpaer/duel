@@ -10,3 +10,8 @@ export function cargoLayout(boxes: ReturnType<IWorldQuery['getRenderBoxes']>) {
   const xScale = mirrored ? -scale : scale;
   return { scale, xScale, mirrored, tunnelX: -6.8 * xScale };
 }
+
+// Positions shared by the painted oxidation and the instanced grating.
+export const deckDrains: ReadonlyArray<readonly [number, number]> =
+  [[1.82, 20.7], [3.48, 11.2], [3.48, 3.1], [9.42, 17.52]]
+    .flatMap(([x, z]) => [[x, z], [-x, z]] as const);

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { deckDrains } from './CargoLayout';
 import { MAP_CARGO_SHIP } from '@duel/presets';
 
 type Brush = CanvasRenderingContext2D;
@@ -107,7 +108,7 @@ function hatch(ctx: Brush, x: number, z: number, width: number) {
 
 // One map in deck metres. The steel below retains its own 4 m repeat and PBR maps.
 export function deckPaint(mirrored: boolean): THREE.CanvasTexture {
-  const scale = 48;
+  const scale = 60;
   const ctx = surface(28 * scale, 52 * scale);
   ctx.scale(scale, scale);
   ctx.translate(14, 26);
@@ -157,6 +158,22 @@ export function deckPaint(mirrored: boolean): THREE.CanvasTexture {
   ctx.fillStyle = '#f3ba52';
   for (const x of [-8.16, -5.5]) ctx.fillRect(x, -5.6, 0.065, 11.2);
 
+  // Oxide and washed-out salt around the drainage slots. The blur radius
+  // is expressed in deck metres, independent of the atlas resolution.
+  for (const side of [-1, 1]) {
+    for (const [x, z] of deckDrains) {
+      ctx.save();
+      ctx.translate(x, side * z);
+      ctx.scale(1.1, 0.51);
+      const stain = ctx.createRadialGradient(0, 0, 0.15, 0, 0, 0.77);
+      stain.addColorStop(0, 'rgba(41,23,12,0.74)');
+      stain.addColorStop(0.52, 'rgba(111,57,22,0.33)');
+      stain.addColorStop(1, 'rgba(73,40,19,0)');
+      ctx.fillStyle = stain;
+      ctx.fillRect(-1, -1, 2, 2);
+      ctx.restore();
+    }
+  }
   // Forklift tyres and scuffs are part of the same lit layer as the paint.
   ctx.strokeStyle = '#13191e';
   for (let i = 0; i < 26; i++) {
@@ -175,7 +192,30 @@ export function deckPaint(mirrored: boolean): THREE.CanvasTexture {
   }
   ctx.resetTransform();
   ctx.globalAlpha = 1;
-  abrade(ctx, 51000, 118);
+  abrade(ctx, 87000, 118);
+
+  // Scraped arcs and narrow drag marks cross plate seams and painted lines.
+  ctx.save();
+  ctx.scale(scale, scale);
+  ctx.translate(14, 26);
+  if (mirrored) ctx.scale(-1, 1);
+  for (let i = 0; i < 510; i++) {
+    ctx.save();
+    ctx.translate(rng() * 22 - 11, rng() * 48 - 24);
+    ctx.rotate((rng() - 0.5) * 2.8);
+    ctx.strokeStyle = rng() < 0.64 ? '#242122' : '#c6c7bf';
+    const span = 0.14 + rng() ** 2 * 1.38;
+    for (let j = 0; j < 4; j++) {
+      ctx.beginPath();
+      ctx.moveTo(j * 0.028, 0);
+      ctx.lineWidth = 0.01 + rng() * 0.022;
+      ctx.globalAlpha = rng() * 0.33;
+      ctx.lineTo(j * 0.028 + rng() * 0.014, span * (0.36 + 0.64 * rng()));
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  ctx.restore();
 
   // Distance to permanent cover, including the walkway overhang. Movable
   // elements get independent contact shadows that follow their visibility.
@@ -203,16 +243,20 @@ export function deckPaint(mirrored: boolean): THREE.CanvasTexture {
   ctx.fillRect(-8.4, -5.6, 3.2, 11.2);
   const tex = new THREE.CanvasTexture(ctx.canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = 8;
+  tex.userData.mirrored = mirrored;
   return tex;
 }
 
 export function applyPaint(mat: THREE.MeshStandardMaterial, layer: THREE.Texture, deck: boolean) {
-  // Inject before the lighting stage. A single extra lookup replaces separate
-  // alpha geometry and receives the same shadows, fog and highlights as steel.
+  // The paint is lit and shadowed with the steel beneath it.
   mat.customProgramCacheKey = () => deck ? 'ship-deck' : 'freight';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.paint = { value: layer };
+    if (deck) {
+      shader.uniforms.deckNoise = { value: weatherMap() };
+      shader.uniforms.deckSign = { value: layer.userData.mirrored ? -1 : 1 };
+    }
     shader.vertexShader = 'varying vec3 panelPos;\n' + shader.vertexShader.replace(
       '#include <begin_vertex>', '#include <begin_vertex>\npanelPos = position;',
     );
@@ -221,9 +265,28 @@ export function applyPaint(mat: THREE.MeshStandardMaterial, layer: THREE.Texture
       `#include <map_fragment>
       #ifdef USE_MAP
         vec4 ink = texture2D(paint, ${deck ? 'vMapUv / vec2(7., 13.)' : 'vMapUv'});
-        ${deck ? `float wear = texture2D(map, vMapUv * 0.37 + 0.12).g;
-        diffuseColor.rgb *= vec3(1.4,1.34,1.23) * clamp(0.65 + wear * 5., 0.72, 1.26);
-        ink.a *= clamp(0.35 + sampledDiffuseColor.g * 5.6, 0.35, 0.94);`
+        ${deck ? `
+        // Retain the metre-wide panel joints in the source tile. Layer
+        // corrosion independently to avoid repeating the same weathering.
+        vec2 metres = vMapUv * 4.;
+        vec2 ship = (metres - vec2(14.,26.)) * vec2(deckSign, -1.);
+        vec3 macro = texture2D(deckNoise, ship * 0.083).rgb;
+        vec3 detail = texture2D(deckNoise, metres * mat2(.624,.393,-.393,.624)).rgb;
+        vec2 cell = fract(vec2(metres.x - 0.5 * mod(floor(metres.y),2.), metres.y));
+        vec2 edge = min(cell, 1. - cell);
+        float seam = 1. - smoothstep(.002, .048, min(edge.x, edge.y));
+        float age = macro.r * 0.54 + detail.r * 0.32 + detail.b * 0.14;
+        float oxide = smoothstep(0.61,0.79,age + 0.11 * seam);
+        float damp = 1. - smoothstep(0.21,0.40,macro.r + 0.05 * (detail.r - 0.5));
+        float grit = detail.b - 0.5;
+        diffuseColor.rgb *= vec3(1.32,1.30,1.22) * (0.62 + 0.67 * age + 0.27 * grit);
+        diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.146,.060,.028),oxide * .76);
+        diffuseColor.rgb *= (1. - .26 * seam - .24 * damp);
+        ink.a *= clamp(0.38 + sampledDiffuseColor.g * 5.6 + grit * .46 - oxide * .38, 0.12, 0.95);
+        float tunnel = (1. - smoothstep(1.47,1.66,abs(ship.x + 6.8))) *
+                       (1. - smoothstep(4.9,5.62,abs(ship.y)));
+        float lamp = length(vec2((ship.x + 6.8) * .65, ship.y - clamp(round(ship.y/2.8),-1.,1.)*2.8));
+        totalEmissiveRadiance += vec3(.033,.041,.052) * tunnel * (1. - smoothstep(0.,1.55,lamp));`
         : `ink.a *= 0.72;
         // The closed asset is a unit cube. Only the tunnel has inner
         // corrugations, between 1.56 and 1.61 m from its local centre.
@@ -240,6 +303,13 @@ export function applyPaint(mat: THREE.MeshStandardMaterial, layer: THREE.Texture
         diffuseColor.rgb = mix(diffuseColor.rgb, ink.rgb, ink.a);
       #endif`,
     );
+    if (deck) {
+      shader.fragmentShader = 'uniform sampler2D deckNoise;\nuniform float deckSign;\n' +
+        shader.fragmentShader.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        #ifdef USE_MAP
+          roughnessFactor = clamp(roughnessFactor + .10 * grit + oxide * .18 - damp * .19, .48, 1.);
+        #endif`);
+    }
   };
 }
 

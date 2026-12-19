@@ -8,6 +8,7 @@
     :root {color-scheme:dark; font:14px system-ui; background:#10161b; color:#eff5f6}
     body {max-width:min(1280px, max(760px, calc((100vh - 170px) * 16 / 9)));margin:1vh auto;padding:0 16px}
     header,form,label {display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+    label[hidden] {display:none}
     header {justify-content:space-between}
     h1 {font:600 18px system-ui;letter-spacing:.05em}
     output,label {color:#a6b6bf;font-size:13px}
@@ -19,9 +20,11 @@
 </head>
 <body>
   <header><h1>PETREL　/　运输船取景</h1><output id="status">正在载入模型…</output></header>
-  <canvas aria-label="运输船第一人称画面"></canvas>
+  <canvas aria-label="运输船游戏画面"></canvas>
   <form>
-    <label>机位<select name="view"><option value="stern">船尾</option><option value="lane">中路</option><option value="walk">栈道</option><option value="inside">通道</option><option value="door">入口</option><option value="bow">船头</option></select></label>
+    <label>机位<select name="view"><option value="stern">船尾</option><option value="lane">中路</option><option value="walk">栈道</option><option value="inside">通道</option><option value="door">入口</option><option value="bow">船头</option>
+      <option value="plates">甲板近景</option><option value="crew">双人站姿</option>
+      <option value="crouch">双人蹲姿</option><option value="lit">通道照明</option></select></label>
     <label>武器<select name="weapon"></select></label>
     <label>阵营<select name="team"><option>T</option><option>CT</option></select></label>
     <label>天光<select name="sky"><option value="daylight_comp">白天</option><option value="dusk">黄昏</option><option value="overcast">阴天</option><option value="night_contrast">夜间</option></select></label>
