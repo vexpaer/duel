@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Lightweight open-source browser FPS duel platform with modular rulesets, CS2 atomic replication, Overwatch-style replay, and one-click Cloudflare deployment",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "scripts": {
     "dev": "pnpm --filter @duel/client dev",
     "dev:server": "pnpm --filter @duel/server dev",
