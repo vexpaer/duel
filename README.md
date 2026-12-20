@@ -1,6 +1,6 @@
 # DUEL — Open-Source Multi-Archetype Browser FPS Duel Platform
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue.svg)](./LICENSE)
 
 **DUEL** 是一个轻量级、开源、免客户端的网页端 1–10 人 FPS 竞技对战平台，专注于让你和朋友通过一个链接快速进行 **CS2、Valorant、Overwatch 2、Titanfall 2、The Finals** 等多流派手感单挑与小规模对抗，并支持 **Cloudflare Workers + Durable Objects 一键边缘部署**。
 
